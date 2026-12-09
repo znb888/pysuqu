@@ -11,7 +11,7 @@ install_test_stubs()
 
 from pysuqu.decoherence.analysis import ReadoutCavityAnalyzer
 from pysuqu.decoherence.dequbit import RNoiseDecoherence
-from pysuqu.funclib.mathlib import temp2nbar
+from pysuqu.funclib.noisemodel import temp2nbar
 from pysuqu.funclib.noisemodel import (
     S_transmission,
     Sii_A2dBm,

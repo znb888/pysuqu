@@ -23,6 +23,120 @@ PSDUnitMode = Literal[
 PSDInput = Union[float, Sequence[float], NDArray[np.float64]]
 PSDOutput = Union[float, NDArray[np.float64]]
 
+def thermal_photon(
+    temperature: float,
+    frequency: float,
+    return_zero_if_negligible: bool = False
+) -> float:
+    """
+    Calculate thermal photon number using Bose-Einstein distribution
+
+    Args:
+        temperature (float): Temperature in kelvin (K)
+        frequency (float): Frequency in gigahertz (GHz)
+        return_zero_if_negligible (bool): Return 0 when n_th < 1e-6 to avoid floating errors
+
+    Returns:
+        float: Thermal photon number (n_th)
+
+    Notes:
+        This helper expects temperature in kelvin and converts the supplied
+        frequency from GHz to Hz before evaluating the Bose-Einstein formula.
+
+    Mathematical Formulation:
+        n_th = 1 / [exp(ħω/(k_B T)) - 1]
+        where ω = 2πf (angular frequency)
+    """
+    omega = 2 * np.pi * frequency * 1e9
+
+    x = hbar * omega / (Boltzmann * temperature)
+
+    if x > 700:
+        return 0.0
+
+    n_th = 1.0 / (np.exp(x) - 1.0)
+
+    if return_zero_if_negligible and n_th < 1e-6:
+        return 0.0
+
+    return n_th
+
+
+
+def excited_population_to_temperature(excited_population, frequency_hz):
+    r"""Convert a two-level excited-state probability to temperature in K.
+
+    ``frequency_hz`` is the positive 0-to-1 transition frequency in Hz.
+    Inputs can be scalars or broadcastable arrays. The exact population-ratio
+    expression is ``h*f / (k_B*log((1-p_e)/p_e))``; it does not use the
+    low-excitation approximation ``log(1/p_e)``.
+
+    Zero excited population gives 0 K and equal populations give positive
+    infinity. Inverted populations (p_e > 0.5) give a negative effective
+    temperature, with the p_e = 1 endpoint approaching zero from below.
+    These are population temperatures, not necessarily a physical bath's
+    temperature when several relaxation channels contribute.
+
+    Raises:
+        ValueError: If probabilities are nonfinite or outside [0, 1], or
+            frequencies are nonfinite or nonpositive.
+
+    Returns:
+        float or numpy.ndarray: Effective temperature in K.
+    """
+    population, frequency = np.broadcast_arrays(
+        np.asarray(excited_population, dtype=float),
+        np.asarray(frequency_hz, dtype=float),
+    )
+    if np.any(~np.isfinite(population) | (population < 0) | (population > 1)):
+        raise ValueError("excited_population must be finite and in [0, 1].")
+    if np.any(~np.isfinite(frequency) | (frequency <= 0)):
+        raise ValueError("frequency_hz must be finite and positive.")
+    with np.errstate(divide='ignore', invalid='ignore'):
+        log_ratio = np.log1p(-population) - np.log(population)
+        temperature = h * frequency / (Boltzmann * log_ratio)
+    temperature = np.where(population == 0.5, np.inf, temperature)
+    return float(temperature) if temperature.ndim == 0 else temperature
+
+
+
+def nbar2temp(nbar: float, ff: float = 6.7e9) -> float:
+    r"""
+    Converts average photon number (n_bar) to effective temperature.
+    Based on Bose-Einstein statistics.
+
+    Math:
+        T = \frac{\hbar \omega}{k_B \ln(1 + 1/\bar{n})}
+
+    Args:
+        nbar (float): Average photon number.
+        ff (float): Frequency [Hz]. Default 6.7 GHz.
+
+    Returns:
+        float: Temperature [K].
+    """
+    return hbar * 2 * np.pi * ff / kb / np.log(1 + 1 / nbar)
+
+
+
+def temp2nbar(T: float, ff: float = 6.7e9) -> float:
+    r"""
+    Converts temperature to average photon number (n_bar).
+
+    Math:
+        \bar{n} = \frac{1}{e^{\hbar \omega / k_B T} - 1}
+
+    Args:
+        T (float): Temperature [K].
+        ff (float): Frequency [Hz]. Default 6.7 GHz.
+
+    Returns:
+        float: Average photon number.
+    """
+    return 1 / (np.exp(hbar * 2 * np.pi * ff / T / kb) - 1)
+
+
+
 def T2Sii_Double(T: Union[float, int, np.ndarray], f: float, R: float = 50) -> Union[float, np.ndarray]:
     r"""
     Calculates the double-sided current noise spectral density (S_II) for a given temperature.

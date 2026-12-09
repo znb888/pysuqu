@@ -11,7 +11,7 @@ from pysuqu.decoherence.noise import (
     fit_readout_thermal_photon_noise,
     readout_thermal_photon_noise,
 )
-from pysuqu.funclib.mathlib import temp2nbar
+from pysuqu.funclib.noisemodel import temp2nbar
 from pysuqu.funclib.noisemodel import thermal_photon_noise, thermal_photon_noise_fit
 
 

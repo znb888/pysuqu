@@ -6,7 +6,7 @@ import numpy as np
 
 from .electronics import Sii_D2S, Sii2T_Double, T2Sii_Double
 from .results import BiasCurrentVoltageResult, T1Result, XYCurrentVoltageResult
-from ..funclib.mathlib import temp2nbar
+from ..funclib.noisemodel import temp2nbar
 from ..qubit.base import Phi0, e
 from ..qubit.circuit import _normalize_drive_couplings, estimate_drive_line_t1_ns
 
@@ -324,15 +324,31 @@ class XYRelaxationAnalyzer:
         gamma_down: float,
         t1_us: float | None,
     ) -> tuple[float, float]:
-        gamma_down_actual = (
-            1 / (t1_us * 1e-6)
-            if t1_us is not None
-            else 1 / 100e-6
-        )
-        return (
-            gamma_up / (gamma_up + gamma_down_actual),
-            gamma_up / (gamma_up + gamma_down),
-        )
+        """Use measured population T1 for the total-rate denominator.
+
+        ``gamma_up`` and ``gamma_down`` are the XY model's rates in s^-1.
+        A measured T1 [us] fixes Gamma1 = Gamma_up + Gamma_down_total,
+        hence Gamma_down_total = 1/T1 - Gamma_up. The non-XY downward
+        contribution would be Gamma_down_total - gamma_down. This estimate
+        assumes the supplied upward rate includes all upward processes.
+        Without measured T1 both returned probabilities use XY-only rates.
+        """
+        rates = np.asarray([gamma_up, gamma_down], dtype=float)
+        if np.any(~np.isfinite(rates)) or np.any(rates < 0):
+            raise ValueError("Transition rates must be finite and nonnegative.")
+        xy_total = gamma_up + gamma_down
+        if xy_total <= 0:
+            raise ValueError("A positive total transition rate is required.")
+        xy_probability = gamma_up / xy_total
+        if t1_us is None:
+            return xy_probability, xy_probability
+        if not np.isfinite(t1_us) or t1_us <= 0:
+            raise ValueError("Measured population T1 must be finite and positive.")
+        measured_total = 1 / (t1_us * 1e-6)
+        gamma_down_total = measured_total - gamma_up
+        if gamma_down_total < 0:
+            raise ValueError("Measured T1 implies a negative total downward rate.")
+        return gamma_up / measured_total, xy_probability
 
     def calculate_xy_current_voltage(
         self,

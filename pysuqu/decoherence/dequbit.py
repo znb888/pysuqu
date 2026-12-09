@@ -13,7 +13,7 @@ import scipy as sp
 from typing import Optional, Callable, Tuple, List, Union, Literal, Sequence
 # local lib
 from ..funclib.mathlib import *
-from ..funclib.noisemodel import Sii_A2dBm, Sii2T_Double, Sii_D2S, T2Sii_Double
+from ..funclib.noisemodel import Sii_A2dBm, Sii2T_Double, Sii_D2S, T2Sii_Double, nbar2temp, temp2nbar
 from ..qubit.base import AbstractQubit, Phi0
 from .analysis import ReadoutCavityAnalyzer, XYRelaxationAnalyzer, ZDephasingAnalyzer
 from .electronics import ElectronicNoise
@@ -1374,7 +1374,8 @@ class XYNoiseDecoherence(Decoherence):
         Calculate total and XY-only thermal excitation probabilities.
 
         Args:
-            T1: Optional measured relaxation time in microseconds (`us`). When
+            T1: Optional measured population-relaxation time in microseconds (`us`),
+                with 1/T1 = Gamma_up + Gamma_down_total. When
                 put `None`, the calculation falls back to the XY-only rates derived by `cal_t1()`.
             is_print: Whether to emit the formatted thermal-excitation report.
 

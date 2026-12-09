@@ -119,6 +119,33 @@ result = ZNoiseDecoherence(
 print(result)
 ```
 
+## Qubit Population Temperature
+
+Convert an excited-state probability and transition frequency to an effective
+two-level temperature:
+
+```python
+from pysuqu.funclib.noisemodel import excited_population_to_temperature
+
+temperature_k = excited_population_to_temperature(0.01, frequency_hz=5e9)
+```
+
+The function accepts broadcastable arrays and uses the exact ratio
+`T = h*f / (k_B*log((1-p_e)/p_e))`. Pass the excited-state probability;
+convert a ground-state probability with `p_e = 1 - p_g` first. Equal
+populations give infinity, and inverted populations give negative effective
+temperatures. This population temperature can differ from any individual
+bath temperature when several loss channels contribute.
+
+`thermal_photon`, `temp2nbar`, `nbar2temp`, and the population-temperature
+helper live in `pysuqu.funclib.noisemodel`; they are also exported from
+`pysuqu.funclib`. `mathlib` contains numerical helpers without thermal constants.
+
+For `XYNoiseDecoherence.cal_thermal_exitation(T1=...)`, measured T1 is the
+population-relaxation time in microseconds: `1/T1 = Gamma_up + Gamma_down_total`.
+The total excitation estimate is `Gamma_up*T1` after converting T1 to seconds.
+Omitting T1 uses the computed XY-only rates for both returned probabilities.
+
 ## Units
 
 - Use SI units for inputs unless an API explicitly documents otherwise.

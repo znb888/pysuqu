@@ -59,7 +59,7 @@ class XYNoiseDecoherenceT1AnalyzerBoundaryTests(unittest.TestCase):
         self.assertTrue(np.isinf(actual['t1_drive']))
         self.assertAlmostEqual(actual['t1'], expected_t1)
 
-        expected_gamma_down_actual = 1 / (37.0 * 1e-6)
+        expected_gamma_down_actual = 1 / (37.0 * 1e-6) - expected_gamma_up
         expected_thermal_excitation = expected_gamma_up / (
             expected_gamma_up + expected_gamma_down_actual
         )
@@ -81,7 +81,6 @@ class XYNoiseDecoherenceT1AnalyzerBoundaryTests(unittest.TestCase):
             ),
         )
 
-        expected_default_gamma_down_actual = 1 / 100e-6
         actual_thermal_without_t1 = analyzer.calculate_thermal_excitation(
             gamma_up=actual['gamma_up'],
             gamma_down=actual['gamma_down'],
@@ -91,10 +90,36 @@ class XYNoiseDecoherenceT1AnalyzerBoundaryTests(unittest.TestCase):
         self.assertEqual(
             actual_thermal_without_t1,
             (
-                expected_gamma_up / (expected_gamma_up + expected_default_gamma_down_actual),
+                expected_thermal_excitation_onlyxy,
                 expected_thermal_excitation_onlyxy,
             ),
         )
+
+    def test_measured_population_t1_counts_upward_rate_once(self):
+        analyzer = XYRelaxationAnalyzer(couple_term=1e-12)
+        total, xy = analyzer.calculate_thermal_excitation(
+            gamma_up=100., gamma_down=300., t1_us=1000.)
+        self.assertAlmostEqual(total, .1)
+        self.assertAlmostEqual(xy, .25)
+        # Up + downward XY + other = 100 + 300 + 600 = 1000 /s.
+        other = 1 / .001 - 100. - 300.
+        self.assertAlmostEqual(100. / (100.+300.+other), total)
+
+    def test_xy_limited_t1_and_omitted_t1_agree(self):
+        analyzer = XYRelaxationAnalyzer(couple_term=1e-12)
+        explicit = analyzer.calculate_thermal_excitation(
+            gamma_up=100., gamma_down=300., t1_us=2500.)
+        implicit = analyzer.calculate_thermal_excitation(
+            gamma_up=100., gamma_down=300., t1_us=None)
+        np.testing.assert_allclose(explicit, [.25,.25], rtol=1e-14)
+        np.testing.assert_allclose(implicit, explicit, rtol=1e-14)
+
+    def test_invalid_population_t1_and_negative_inferred_downward_rate_raise(self):
+        analyzer = XYRelaxationAnalyzer(couple_term=1e-12)
+        for t1 in (0., -1., np.nan, np.inf, 20000.):
+            with self.subTest(t1=t1), self.assertRaises(ValueError):
+                analyzer.calculate_thermal_excitation(
+                    gamma_up=100., gamma_down=300., t1_us=t1)
 
     def test_xy_relaxation_analyzer_adds_drive_line_loss_by_default(self):
         analyzer = XYRelaxationAnalyzer(couple_term=0.65e-12)

@@ -9,7 +9,7 @@ import inspect
 from functools import lru_cache
 
 import numpy as np
-from scipy.constants import hbar, pi, Boltzmann
+from scipy.constants import pi
 from scipy.optimize import curve_fit
 from scipy.signal import savgol_filter
 from scipy.ndimage import uniform_filter1d, gaussian_filter1d
@@ -20,8 +20,6 @@ except ImportError:  # pragma: no cover - old SciPy fallback
     quad_vec = None
 from scipy.interpolate import CubicSpline, UnivariateSpline
 from typing import Callable, Optional, Tuple
-
-kb = Boltzmann
 
 
 class PreparedFilteredPSD:
@@ -227,76 +225,6 @@ def fft_analysis(
     else:
         return freq_axis, processed_spectrum
 
-def thermal_photon(
-    temperature: float,
-    frequency: float,
-    return_zero_if_negligible: bool = False
-) -> float:
-    """
-    Calculate thermal photon number using Bose-Einstein distribution
-    
-    Args:
-        temperature (float): Temperature in kelvin (K)
-        frequency (float): Frequency in gigahertz (GHz)
-        return_zero_if_negligible (bool): Return 0 when n_th < 1e-6 to avoid floating errors
-        
-    Returns:
-        float: Thermal photon number (n_th)
-    
-    Notes:
-        This helper expects temperature in kelvin and converts the supplied
-        frequency from GHz to Hz before evaluating the Bose-Einstein formula.
-        
-    Mathematical Formulation:
-        n_th = 1 / [exp(ħω/(k_B T)) - 1]
-        where ω = 2πf (angular frequency)
-    """
-    omega = 2 * np.pi * frequency * 1e9
-    
-    x = hbar * omega / (Boltzmann * temperature)
-    
-    if x > 700:
-        return 0.0
-    
-    n_th = 1.0 / (np.exp(x) - 1.0)
-    
-    if return_zero_if_negligible and n_th < 1e-6:
-        return 0.0
-    
-    return n_th
-
-def nbar2temp(nbar: float, ff: float = 6.7e9) -> float:
-    r"""
-    Converts average photon number (n_bar) to effective temperature.
-    Based on Bose-Einstein statistics.
-
-    Math:
-        T = \frac{\hbar \omega}{k_B \ln(1 + 1/\bar{n})}
-
-    Args:
-        nbar (float): Average photon number.
-        ff (float): Frequency [Hz]. Default 6.7 GHz.
-
-    Returns:
-        float: Temperature [K].
-    """
-    return hbar * 2 * np.pi * ff / kb / np.log(1 + 1 / nbar)
-
-def temp2nbar(T: float, ff: float = 6.7e9) -> float:
-    r"""
-    Converts temperature to average photon number (n_bar).
-
-    Math:
-        \bar{n} = \frac{1}{e^{\hbar \omega / k_B T} - 1}
-
-    Args:
-        T (float): Temperature [K].
-        ff (float): Frequency [Hz]. Default 6.7 GHz.
-
-    Returns:
-        float: Average photon number.
-    """
-    return 1 / (np.exp(hbar * 2 * np.pi * ff / T / kb) - 1)
 
 def smooth_data(data, method='savgol', window=11, polyorder=3, sigma=2):
     """
@@ -547,24 +475,6 @@ def generate_chirp_envelope(
     phase = 2 * np.pi * (f_start * t_arr + 0.5 * slope * t_arr**2)
 
     return amp * np.exp(1j * phase)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 ######################################################################################

@@ -247,13 +247,13 @@ assert np.allclose(trace.values, wave)
         self.assertEqual(mocked_curve_fit.call_count, 2)
 
     def test_thermal_photon_matches_kelvin_contract(self):
-        mathlib = load_module('funclib_mathlib_round_g_thermal', 'mathlib.py')
+        noisemodel = load_module('funclib_noisemodel_thermal', 'noisemodel.py')
 
         temperature_k = 0.05
         frequency_ghz = 6.7
 
-        result = mathlib.thermal_photon(temperature_k, frequency_ghz)
-        expected = mathlib.temp2nbar(temperature_k, ff=frequency_ghz * 1e9)
+        result = noisemodel.thermal_photon(temperature_k, frequency_ghz)
+        expected = noisemodel.temp2nbar(temperature_k, ff=frequency_ghz * 1e9)
 
         self.assertAlmostEqual(result, expected)
 
