@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 
 from .electronics import Sii_D2S, Sii2T_Double, T2Sii_Double
 from .results import BiasCurrentVoltageResult, T1Result, XYCurrentVoltageResult
 from ..funclib.noisemodel import temp2nbar
-from ..qubit.base import Phi0, e
-from ..qubit.circuit import _normalize_drive_couplings, estimate_drive_line_t1_ns
+from ..qubit.base import Phi0
+from ..qubit.circuit import estimate_drive_line_t1_ns
 
 EULER_GAMMA = 0.577216
 
@@ -207,112 +209,75 @@ class XYRelaxationAnalyzer:
     def __init__(self, *, couple_term: float):
         self.couple_term = couple_term
 
-    @staticmethod
-    def _calculate_inductive_gamma(
-        spectral_density: float,
-        *,
-        couple_inductance_h: float,
-        Ej: float,
-        Ec: float,
-    ) -> float:
-        coupling = 2e9 * np.pi * couple_inductance_h * Ej * (2 * Ec / Ej) ** 0.25 / Phi0
-        return spectral_density * coupling**2
-
-    @staticmethod
-    def _calculate_capacitive_gamma(
-        spectral_density: float,
-        *,
-        couple_capacitance_f: float,
-        Ej: float,
-        Ec: float,
-        line_impedance_ohm: float,
-    ) -> float:
-        voltage_spectral_density = spectral_density * line_impedance_ohm**2
-        coupling = 2e9 * np.pi * couple_capacitance_f * (8 * Ej * Ec**3) ** 0.25 / e
-        return voltage_spectral_density * coupling**2
-
-    def _calculate_gamma(
-        self,
-        spectral_density: float,
-        *,
-        Ej: float,
-        Ec: float,
-        drive_couple_type: str,
-        line_impedance_ohm: float,
-    ) -> float:
-        induc_drive_h, capac_drive_f = _normalize_drive_couplings(
-            self.couple_term,
-            drive_couple_type,
-        )
-        gamma = 0.0
-        if induc_drive_h > 0:
-            gamma += self._calculate_inductive_gamma(
-                spectral_density,
-                couple_inductance_h=induc_drive_h,
-                Ej=Ej,
-                Ec=Ec,
-            )
-        if capac_drive_f > 0:
-            gamma += self._calculate_capacitive_gamma(
-                spectral_density,
-                couple_capacitance_f=capac_drive_f,
-                Ej=Ej,
-                Ec=Ec,
-                line_impedance_ohm=line_impedance_ohm,
-            )
-        return gamma
-
     def calculate_t1(
         self,
         *,
         noise_output,
         qubit_freq: float,
-        Ej: float,
+        Ej: float | None = None,
         Ec: float,
         drive_couple_type: str = "induc",
         include_drive_loss: bool = True,
         line_impedance_ohm: float = 50.0,
     ) -> dict[str, float]:
-        sxy_positive = T2Sii_Double(noise_output.white_noise_temperature, f=qubit_freq)
-        sxy_negative = T2Sii_Double(noise_output.white_noise_temperature, f=-qubit_freq)
-        gamma_up = self._calculate_gamma(
-            sxy_negative,
-            Ej=Ej,
-            Ec=Ec,
-            drive_couple_type=drive_couple_type,
-            line_impedance_ohm=line_impedance_ohm,
-        )
-        gamma_down_noise = self._calculate_gamma(
-            sxy_positive,
-            Ej=Ej,
-            Ec=Ec,
-            drive_couple_type=drive_couple_type,
-            line_impedance_ohm=line_impedance_ohm,
-        )
-        noise_gamma = gamma_up + gamma_down_noise
-        t1_noise = 1 / noise_gamma if noise_gamma > 0 else np.inf
+        r"""Calculate population relaxation from one thermal XY drive port.
 
-        t1_drive = np.inf
-        gamma_drive = 0.0
-        if include_drive_loss:
-            t1_drive_ns = estimate_drive_line_t1_ns(
-                qubit_frequency_ghz=qubit_freq / 1e9,
-                couple_term=self.couple_term,
-                couple_type=drive_couple_type,
-                ec=Ec,
-                line_impedance_ohm=line_impedance_ohm,
+        The circuit helper gives the zero-temperature decay rate
+        ``Gamma_0 = 1/T1_drive`` for the configured inductive and/or
+        capacitive coupling to the line impedance. This is the rate for the
+        port seen by the qubit, treated as a short for the inductive mutual
+        coupling. Its underlying positive-frequency vacuum current PSD is
+        ``2hf/R``, four times the matched-load PSD returned by
+        :func:`T2Sii_Double`. That factor of four belongs to this circuit
+        port, not to the matched-load propagation chain used to recover the
+        bath temperature.
+
+        For one thermal bath at temperature ``T`` the upward and downward
+        rates are fixed by that same vacuum rate and detailed balance:
+
+        .. math::
+
+            \Gamma_\uparrow = \Gamma_0 n_B(T), \qquad
+            \Gamma_\downarrow = \Gamma_0 [n_B(T) + 1].
+
+        ``gamma_down_noise`` is the stimulated-emission part (equal to
+        ``gamma_up``); ``t1_noise`` is the inverse of the two stimulated
+        directions only. The spontaneous vacuum term appears exactly once in
+        ``gamma_drive`` and therefore in ``gamma_down``. Adding a separate
+        drive-loss rate on top of the noise PSD double counts the same port.
+
+        ``Ej`` is accepted for compatibility with older callers; the circuit
+        rate follows the package's drive-line formula and uses ``Ec``.
+        """
+        if not include_drive_loss:
+            warnings.warn(
+                "include_drive_loss=False is ignored for a single thermal port. "
+                "Use t1_noise for the stimulated contribution alone.",
+                FutureWarning,
+                stacklevel=2,
             )
-            t1_drive = t1_drive_ns * 1e-9
-            gamma_drive = 0.0 if np.isinf(t1_drive) else 1 / t1_drive
+        temperature = float(noise_output.white_noise_temperature)
+        if not np.isfinite(temperature) or temperature < 0:
+            raise ValueError("XY noise temperature must be finite and non-negative.")
 
-        gamma_down = gamma_down_noise + gamma_drive
+        t1_drive = 1e-9 * estimate_drive_line_t1_ns(
+            qubit_frequency_ghz=qubit_freq / 1e9,
+            couple_term=self.couple_term,
+            couple_type=drive_couple_type,
+            ec=Ec,
+            line_impedance_ohm=line_impedance_ohm,
+        )
+        gamma_drive = 1 / t1_drive
+        gamma_up = gamma_drive * temp2nbar(temperature, qubit_freq)
+        gamma_down = gamma_up + gamma_drive
         total_gamma = gamma_up + gamma_down
         return {
+            'include_drive_loss': True,
             'gamma_up': gamma_up,
-            'gamma_down_noise': gamma_down_noise,
+            'gamma_down_noise': gamma_up,  # stimulated emission only
             'gamma_drive': gamma_drive,
             'gamma_down': gamma_down,
-            't1_noise': t1_noise,
+            't1_noise': 1 / (2 * gamma_up) if gamma_up > 0 else np.inf,
             't1_drive': t1_drive,
             't1': 1 / total_gamma if total_gamma > 0 else np.inf,
         }
@@ -324,31 +289,30 @@ class XYRelaxationAnalyzer:
         gamma_down: float,
         t1_us: float | None,
     ) -> tuple[float, float]:
-        """Use measured population T1 for the total-rate denominator.
+        """Return the XY contribution to measured and XY-only populations.
 
-        ``gamma_up`` and ``gamma_down`` are the XY model's rates in s^-1.
-        A measured T1 [us] fixes Gamma1 = Gamma_up + Gamma_down_total,
-        hence Gamma_down_total = 1/T1 - Gamma_up. The non-XY downward
-        contribution would be Gamma_down_total - gamma_down. This estimate
-        assumes the supplied upward rate includes all upward processes.
-        Without measured T1 both returned probabilities use XY-only rates.
+        A measured population-relaxation time satisfies
+        ``1/T1 = Gamma_up + Gamma_down_total``; it is already the inverse of
+        the total transition rate, not a downward rate. If all upward noise
+        comes from XY, the measured excited population is
+        ``Gamma_up * T1``. The XY-only probability uses the two XY rates.
+        Without a measured T1 both returned probabilities use XY rates.
         """
         rates = np.asarray([gamma_up, gamma_down], dtype=float)
         if np.any(~np.isfinite(rates)) or np.any(rates < 0):
             raise ValueError("Transition rates must be finite and nonnegative.")
-        xy_total = gamma_up + gamma_down
-        if xy_total <= 0:
+        total_gamma = gamma_up + gamma_down
+        if total_gamma <= 0:
             raise ValueError("A positive total transition rate is required.")
-        xy_probability = gamma_up / xy_total
+        xy_population = gamma_up / total_gamma
         if t1_us is None:
-            return xy_probability, xy_probability
+            return xy_population, xy_population
         if not np.isfinite(t1_us) or t1_us <= 0:
             raise ValueError("Measured population T1 must be finite and positive.")
-        measured_total = 1 / (t1_us * 1e-6)
-        gamma_down_total = measured_total - gamma_up
-        if gamma_down_total < 0:
-            raise ValueError("Measured T1 implies a negative total downward rate.")
-        return gamma_up / measured_total, xy_probability
+        population = gamma_up * (t1_us * 1e-6)
+        if population > 1:
+            raise ValueError("XY excitation rate exceeds the measured total transition rate.")
+        return population, xy_population
 
     def calculate_xy_current_voltage(
         self,

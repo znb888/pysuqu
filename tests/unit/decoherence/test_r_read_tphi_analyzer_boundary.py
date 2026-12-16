@@ -442,6 +442,13 @@ class RNoiseDecoherenceNoiseFloorInferenceTests(unittest.TestCase):
         self.assertEqual(result["internal_psd_convention"], "double-sided current PSD")
         self.assertEqual(result["room_noise_floor_convention"], "single-sided current PSD")
         self.assertIs(r_noise.room_noise_floor_result, result)
+        np.testing.assert_allclose(
+            result["chain_gain_linear"] * input_psd_single
+            + result["chain_added_noise_psd_single_A2_per_Hz"],
+            Sii_D2S(output_psd, read_freq),
+            rtol=1e-13,
+            atol=0,
+        )
         np.testing.assert_allclose(result["input_psd_double_A2_per_Hz"], input_psd)
         np.testing.assert_allclose(result["input_psd_single_A2_per_Hz"], input_psd_single)
         np.testing.assert_allclose(

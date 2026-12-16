@@ -277,10 +277,10 @@ def format_xy_t1_report(
         '--- XY Noise T1 ---',
         f'Qubit frequency: {_format_frequency_hz(qubit_freq)}',
         f'Output white noise temperature: {_format_summary(noise_output.white_noise_temperature, _format_temperature_k)}',
-        f'Gamma_up: {gamma_up:.3e} 1/s, Gamma_down_noise: {gamma_down_noise:.3e} 1/s',
-        f'Gamma_drive: {gamma_drive:.3e} 1/s, Gamma_down_total: {gamma_down:.3e} 1/s',
-        f'Noise-only T1: {_format_time_seconds(t1_noise)}',
-        f'Drive-line T1: {_format_time_seconds(t1_drive)}',
+        f'Gamma_up: {gamma_up:.3e} 1/s, Gamma_down_noise (stimulated): {gamma_down_noise:.3e} 1/s',
+        f'Gamma_drive (spontaneous): {gamma_drive:.3e} 1/s, Gamma_down_total: {gamma_down:.3e} 1/s',
+        f'Stimulated-only T1: {_format_time_seconds(t1_noise)}',
+        f'Zero-temperature T1: {_format_time_seconds(t1_drive)}',
         f'T1: {_format_time_seconds(t1)}',
     )
 

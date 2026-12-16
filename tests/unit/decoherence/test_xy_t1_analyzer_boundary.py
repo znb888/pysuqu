@@ -4,6 +4,7 @@ from io import StringIO
 from types import SimpleNamespace
 
 import numpy as np
+from scipy.constants import e, h, hbar, k
 
 from tests.support import install_test_stubs
 
@@ -11,9 +12,8 @@ install_test_stubs()
 
 from pysuqu.decoherence.analysis import XYRelaxationAnalyzer
 from pysuqu.decoherence.dequbit import XYNoiseDecoherence
-from pysuqu.decoherence.electronics import T2Sii_Double
 from pysuqu.decoherence.results import XYCurrentVoltageResult
-from pysuqu.qubit.base import Phi0, e
+from pysuqu.qubit.base import Phi0
 from pysuqu.qubit.circuit import estimate_drive_line_t1_ns
 
 
@@ -29,176 +29,84 @@ class XYNoiseDecoherenceT1AnalyzerBoundaryTests(unittest.TestCase):
         with redirect_stdout(StringIO()):
             return XYNoiseDecoherence(psd_freq=freq, psd_S=psd, is_spectral=True, **kwargs)
 
-    def test_xy_relaxation_analyzer_keeps_existing_transition_and_thermal_formulas(self):
+    def test_one_port_rates_obey_detailed_balance_and_the_circuit_limit(self):
+        f = 5e9
+        ec = 2 * np.pi * 0.22  # rad/ns
+        ej = 2 * np.pi * 15.482045454545453
+        mutual = 3e-12
+        analyzer = XYRelaxationAnalyzer(couple_term=mutual)
+        capacitance = e**2 / (2 * hbar * ec * 1e9)
+        d0 = (2 * np.pi * f)**4 * mutual**2 * capacitance / 50.0
+
+        for temperature in (0.0, 1e-6, 0.005, 0.035, 0.25, 300.0):
+            with self.subTest(temperature=temperature):
+                result = analyzer.calculate_t1(
+                    noise_output=SimpleNamespace(white_noise_temperature=temperature),
+                    qubit_freq=f,
+                    Ej=ej,
+                    Ec=ec,
+                )
+                ratio = np.exp(-h * f / (k * temperature)) if temperature else 0.0
+                n = ratio / (1 - ratio)
+                up, down = result['gamma_up'], result['gamma_down']
+                np.testing.assert_allclose(up / down, ratio, rtol=1e-12)
+                np.testing.assert_allclose(down - up, d0, rtol=1e-12)
+                np.testing.assert_allclose(result['t1'], 1 / (d0 * (2 * n + 1)), rtol=1e-12)
+                self.assertAlmostEqual(result['gamma_drive'], d0)
+                self.assertAlmostEqual(result['t1_drive'], 1 / d0)
+                self.assertEqual(result['gamma_down_noise'], up)
+                self.assertEqual(result['t1_noise'], 1 / (2 * up) if up else np.inf)
+                if temperature == 0.0:
+                    self.assertEqual(result['t1'], result['t1_drive'])
+
+    def test_one_port_rates_use_the_configured_load_for_each_coupling(self):
+        f, ec, resistance = 5.2e9, 2 * np.pi * 0.28, 75.0
+        temperature = 0.25
+        n = 1 / np.expm1(h * f / (k * temperature))
+        mutual, capacitor = 0.65e-12, 2.5e-15
+        for kind, coupling in (
+            ('ind', mutual), ('capac', capacitor),
+            ('ind+cap', (mutual, capacitor)), ('cap+ind', (capacitor, mutual)),
+        ):
+            with self.subTest(kind=kind):
+                t1_vacuum = 1e-9 * estimate_drive_line_t1_ns(
+                    qubit_frequency_ghz=f / 1e9,
+                    couple_term=coupling,
+                    couple_type=kind,
+                    ec=ec,
+                    line_impedance_ohm=resistance,
+                )
+                result = XYRelaxationAnalyzer(couple_term=coupling).calculate_t1(
+                    noise_output=SimpleNamespace(white_noise_temperature=temperature),
+                    qubit_freq=f,
+                    Ej=2 * np.pi * 13.5,
+                    Ec=ec,
+                    drive_couple_type=kind,
+                    line_impedance_ohm=resistance,
+                )
+                np.testing.assert_allclose(result['gamma_up'], n / t1_vacuum, rtol=1e-12)
+                np.testing.assert_allclose(result['gamma_down'], (n + 1) / t1_vacuum, rtol=1e-12)
+
+    def test_zero_coupling_has_no_transitions(self):
+        result = XYRelaxationAnalyzer(couple_term=0.0).calculate_t1(
+            noise_output=SimpleNamespace(white_noise_temperature=0.35),
+            qubit_freq=5e9,
+            Ej=90.0,
+            Ec=1.3,
+        )
+        for key in ('gamma_up', 'gamma_down', 'gamma_drive', 'gamma_down_noise'):
+            self.assertEqual(result[key], 0.0)
+        for key in ('t1', 't1_noise', 't1_drive'):
+            self.assertEqual(result[key], np.inf)
+
+    def test_xy_population_uses_sum_of_rates_for_measured_and_predicted_t1(self):
         analyzer = XYRelaxationAnalyzer(couple_term=0.65e-12)
-        noise_output = SimpleNamespace(white_noise_temperature=0.035)
-        qubit_freq = 5.2e9
-        ej = 13.5
-        ec = 0.28
-
-        expected_sxy_po = T2Sii_Double(noise_output.white_noise_temperature, f=qubit_freq)
-        expected_sxy_ne = T2Sii_Double(noise_output.white_noise_temperature, f=-qubit_freq)
-        expected_b = 2e9 * np.pi * analyzer.couple_term * ej * (2 * ec / ej) ** 0.25 / Phi0
-        expected_gamma_up = expected_sxy_ne * expected_b**2
-        expected_gamma_down = expected_sxy_po * expected_b**2
-        expected_t1 = 1 / (expected_gamma_up + expected_gamma_down)
-
-        actual = analyzer.calculate_t1(
-            noise_output=noise_output,
-            qubit_freq=qubit_freq,
-            Ej=ej,
-            Ec=ec,
-            include_drive_loss=False,
-        )
-
-        self.assertAlmostEqual(actual['gamma_up'], expected_gamma_up)
-        self.assertAlmostEqual(actual['gamma_down_noise'], expected_gamma_down)
-        self.assertEqual(actual['gamma_drive'], 0.0)
-        self.assertAlmostEqual(actual['gamma_down'], expected_gamma_down)
-        self.assertAlmostEqual(actual['t1_noise'], expected_t1)
-        self.assertTrue(np.isinf(actual['t1_drive']))
-        self.assertAlmostEqual(actual['t1'], expected_t1)
-
-        expected_gamma_down_actual = 1 / (37.0 * 1e-6) - expected_gamma_up
-        expected_thermal_excitation = expected_gamma_up / (
-            expected_gamma_up + expected_gamma_down_actual
-        )
-        expected_thermal_excitation_onlyxy = expected_gamma_up / (
-            expected_gamma_up + expected_gamma_down
-        )
-
-        actual_thermal = analyzer.calculate_thermal_excitation(
-            gamma_up=actual['gamma_up'],
-            gamma_down=actual['gamma_down'],
-            t1_us=37.0,
-        )
-
-        self.assertEqual(
-            actual_thermal,
-            (
-                expected_thermal_excitation,
-                expected_thermal_excitation_onlyxy,
-            ),
-        )
-
-        actual_thermal_without_t1 = analyzer.calculate_thermal_excitation(
-            gamma_up=actual['gamma_up'],
-            gamma_down=actual['gamma_down'],
-            t1_us=None,
-        )
-
-        self.assertEqual(
-            actual_thermal_without_t1,
-            (
-                expected_thermal_excitation_onlyxy,
-                expected_thermal_excitation_onlyxy,
-            ),
-        )
-
-    def test_measured_population_t1_counts_upward_rate_once(self):
-        analyzer = XYRelaxationAnalyzer(couple_term=1e-12)
-        total, xy = analyzer.calculate_thermal_excitation(
-            gamma_up=100., gamma_down=300., t1_us=1000.)
-        self.assertAlmostEqual(total, .1)
-        self.assertAlmostEqual(xy, .25)
-        # Up + downward XY + other = 100 + 300 + 600 = 1000 /s.
-        other = 1 / .001 - 100. - 300.
-        self.assertAlmostEqual(100. / (100.+300.+other), total)
-
-    def test_xy_limited_t1_and_omitted_t1_agree(self):
-        analyzer = XYRelaxationAnalyzer(couple_term=1e-12)
-        explicit = analyzer.calculate_thermal_excitation(
-            gamma_up=100., gamma_down=300., t1_us=2500.)
-        implicit = analyzer.calculate_thermal_excitation(
-            gamma_up=100., gamma_down=300., t1_us=None)
-        np.testing.assert_allclose(explicit, [.25,.25], rtol=1e-14)
-        np.testing.assert_allclose(implicit, explicit, rtol=1e-14)
-
-    def test_invalid_population_t1_and_negative_inferred_downward_rate_raise(self):
-        analyzer = XYRelaxationAnalyzer(couple_term=1e-12)
-        for t1 in (0., -1., np.nan, np.inf, 20000.):
-            with self.subTest(t1=t1), self.assertRaises(ValueError):
-                analyzer.calculate_thermal_excitation(
-                    gamma_up=100., gamma_down=300., t1_us=t1)
-
-    def test_xy_relaxation_analyzer_adds_drive_line_loss_by_default(self):
-        analyzer = XYRelaxationAnalyzer(couple_term=0.65e-12)
-        noise_output = SimpleNamespace(white_noise_temperature=0.035)
-        qubit_freq = 5.2e9
-        ej = 13.5
-        ec = 0.28
-
-        expected_sxy_po = T2Sii_Double(noise_output.white_noise_temperature, f=qubit_freq)
-        expected_sxy_ne = T2Sii_Double(noise_output.white_noise_temperature, f=-qubit_freq)
-        expected_b = 2e9 * np.pi * analyzer.couple_term * ej * (2 * ec / ej) ** 0.25 / Phi0
-        expected_gamma_up = expected_sxy_ne * expected_b**2
-        expected_gamma_down_noise = expected_sxy_po * expected_b**2
-        expected_t1_noise = 1 / (expected_gamma_up + expected_gamma_down_noise)
-        expected_t1_drive = (
-            estimate_drive_line_t1_ns(
-                qubit_frequency_ghz=qubit_freq / 1e9,
-                couple_term=analyzer.couple_term,
-                couple_type="induc",
-                ec=ec,
-            )
-            * 1e-9
-        )
-        expected_gamma_drive = 1 / expected_t1_drive
-        expected_gamma_down = expected_gamma_down_noise + expected_gamma_drive
-        expected_t1 = 1 / (expected_gamma_up + expected_gamma_down)
-
-        actual = analyzer.calculate_t1(
-            noise_output=noise_output,
-            qubit_freq=qubit_freq,
-            Ej=ej,
-            Ec=ec,
-        )
-
-        self.assertAlmostEqual(actual['gamma_up'], expected_gamma_up)
-        self.assertAlmostEqual(actual['gamma_down_noise'], expected_gamma_down_noise)
-        self.assertAlmostEqual(actual['gamma_drive'], expected_gamma_drive)
-        self.assertAlmostEqual(actual['gamma_down'], expected_gamma_down)
-        self.assertAlmostEqual(actual['t1_noise'], expected_t1_noise)
-        self.assertAlmostEqual(actual['t1_drive'], expected_t1_drive)
-        self.assertAlmostEqual(actual['t1'], expected_t1)
-
-    def test_xy_relaxation_analyzer_can_interpret_capacitive_xy_coupling(self):
-        coupling_capacitance = 2.5e-15
-        analyzer = XYRelaxationAnalyzer(couple_term=coupling_capacitance)
-        noise_output = SimpleNamespace(white_noise_temperature=0.035)
-        qubit_freq = 5.2e9
-        ej = 13.5
-        ec = 0.28
-        line_impedance = 50.0
-
-        expected_sxy_po = T2Sii_Double(noise_output.white_noise_temperature, f=qubit_freq)
-        expected_sxy_ne = T2Sii_Double(noise_output.white_noise_temperature, f=-qubit_freq)
-        expected_b = (
-            2e9
-            * np.pi
-            * coupling_capacitance
-            * (8 * ej * ec**3) ** 0.25
-            / e
-        )
-        expected_gamma_up = expected_sxy_ne * line_impedance**2 * expected_b**2
-        expected_gamma_down = expected_sxy_po * line_impedance**2 * expected_b**2
-        expected_t1 = 1 / (expected_gamma_up + expected_gamma_down)
-
-        actual = analyzer.calculate_t1(
-            noise_output=noise_output,
-            qubit_freq=qubit_freq,
-            Ej=ej,
-            Ec=ec,
-            drive_couple_type="capac",
-            include_drive_loss=False,
-            line_impedance_ohm=line_impedance,
-        )
-
-        self.assertAlmostEqual(actual['gamma_up'], expected_gamma_up)
-        self.assertAlmostEqual(actual['gamma_down_noise'], expected_gamma_down)
-        self.assertEqual(actual['gamma_drive'], 0.0)
-        self.assertAlmostEqual(actual['gamma_down'], expected_gamma_down)
-        self.assertAlmostEqual(actual['t1'], expected_t1)
+        for duration, expected in ((None, 0.2), (100.0, 0.2), (50.0, 0.1)):
+            with self.subTest(t1_us=duration):
+                probabilities = analyzer.calculate_thermal_excitation(
+                    gamma_up=2000.0, gamma_down=8000.0, t1_us=duration,
+                )
+                np.testing.assert_allclose(probabilities, (expected, 0.2), rtol=1e-14)
 
     def test_xy_facade_can_delegate_through_explicit_xy_analyzer_builder(self):
         builder_calls = []
@@ -389,17 +297,35 @@ class XYNoiseDecoherenceT1AnalyzerBoundaryTests(unittest.TestCase):
             ],
         )
 
-    def test_xy_facade_can_disable_drive_loss_for_noise_only_t1(self):
-        xy_noise = self._construct(include_drive_loss=False)
+    def test_xy_facade_reports_thermal_part_without_disabling_vacuum_decay(self):
+        with self.assertWarnsRegex(FutureWarning, 't1_noise'):
+            xy_noise = self._construct(include_drive_loss=False)
+            actual = xy_noise.cal_t1(is_print=False)
 
-        actual = xy_noise.cal_t1(is_print=False)
+        self.assertGreater(xy_noise.Gamma_drive, 0)
+        self.assertEqual(xy_noise.Gamma_down_noise, xy_noise.Gamma_up)
+        self.assertEqual(xy_noise.Gamma_down, xy_noise.Gamma_up + xy_noise.Gamma_drive)
+        self.assertLess(actual.value, actual.fit_diagnostics['t1_noise'])
+        self.assertEqual(actual.value, self._construct().cal_t1(is_print=False).value)
 
-        self.assertEqual(xy_noise.Gamma_drive, 0.0)
-        self.assertTrue(np.isinf(xy_noise.T1_drive))
-        self.assertEqual(actual.fit_diagnostics['gamma_drive'], 0.0)
-        self.assertTrue(np.isinf(actual.fit_diagnostics['t1_drive']))
-        self.assertEqual(xy_noise.Gamma_down, xy_noise.Gamma_down_noise)
-        self.assertEqual(xy_noise.T1, xy_noise.T1_noise)
+    def test_xy_facade_recovers_thermal_occupation_after_cold_attenuation(self):
+        f, temperature = 5e9, 0.25
+        n_in = 1 / np.expm1(h * f / (k * temperature))
+        # Single-sided power per Hz delivered to a matched load.
+        power_dbm = 10 * np.log10(h * f * (n_in + 0.5) / 1e-3)
+        xy_noise = XYNoiseDecoherence(
+            psd_freq=f, psd_S=power_dbm, is_spectral=False, noise_prop='single',
+            qubit_freq=f, T_setup=np.array([0.0]), attenuation_setup=np.array([10.0]),
+            is_print=False,
+        )
+        result = xy_noise.cal_t1(is_print=False)
+        n_out = 0.1 * n_in
+        self.assertAlmostEqual(xy_noise.Gamma_up / xy_noise.Gamma_drive, n_out)
+        self.assertAlmostEqual(result.value / xy_noise.T1_drive, 1 / (2 * n_out + 1))
+        np.testing.assert_allclose(
+            xy_noise.cal_thermal_exitation(is_print=False),
+            [n_out / (2 * n_out + 1)] * 2, rtol=1e-12,
+        )
 
     def test_xy_current_voltage_keeps_existing_numeric_formula(self):
         phi_fraction = 0.015 / (4 * np.pi)

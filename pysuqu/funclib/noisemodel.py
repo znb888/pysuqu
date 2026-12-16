@@ -119,145 +119,157 @@ def nbar2temp(nbar: float, ff: float = 6.7e9) -> float:
 
 
 
-def temp2nbar(T: float, ff: float = 6.7e9) -> float:
-    r"""
-    Converts temperature to average photon number (n_bar).
+def temp2nbar(
+    T: Union[float, np.ndarray],
+    ff: Union[float, np.ndarray] = 6.7e9,
+) -> Union[float, np.ndarray]:
+    r"""Convert temperature [K] to Bose occupation at ``ff`` [Hz]."""
+    temperature, frequency = np.broadcast_arrays(
+        np.asarray(T, dtype=float), np.asarray(ff, dtype=float)
+    )
+    if np.any(~np.isfinite(temperature)) or np.any(temperature < 0):
+        raise ValueError("Temperature must be finite and non-negative.")
+    if np.any(~np.isfinite(frequency)):
+        raise ValueError("Frequency must be finite.")
+    ratio = np.full(temperature.shape, np.inf)
+    with np.errstate(over='ignore', divide='ignore', invalid='ignore'):
+        np.divide(
+            (h / kb) * np.abs(frequency),
+            temperature,
+            out=ratio,
+            where=temperature != 0,
+        )
+        occupation = 1.0 / np.expm1(ratio)
+    return float(occupation) if occupation.ndim == 0 else occupation
 
-    Math:
-        \bar{n} = \frac{1}{e^{\hbar \omega / k_B T} - 1}
 
-    Args:
-        T (float): Temperature [K].
-        ff (float): Frequency [Hz]. Default 6.7 GHz.
+def T2Sii_Double(
+    T: Union[float, int, np.ndarray],
+    f: Union[float, np.ndarray],
+    R: float = 50,
+) -> Union[float, np.ndarray]:
+    r"""Matched-load two-sided current PSD of a resistor at temperature ``T``.
 
-    Returns:
-        float: Average photon number.
-    """
-    return 1 / (np.exp(hbar * 2 * np.pi * ff / T / kb) - 1)
+    This follows the Callen-Welton fluctuation-dissipation relation for the
+    current delivered to a matched load ``R`` from a source of the same
+    resistance. At signed frequency ``f``:
 
+    .. math::
 
+        S(+f) = \frac{hf}{2R}\left[n_B(f,T) + 1\right], \qquad
+        S(-f) = \frac{hf}{2R} n_B(f,T),
 
-def T2Sii_Double(T: Union[float, int, np.ndarray], f: float, R: float = 50) -> Union[float, np.ndarray]:
-    r"""
-    Calculates the double-sided current noise spectral density (S_II) for a given temperature.
-    Based on the Fluctuation-Dissipation Theorem (Callen-Welton).
+    with ``S(+f) + S(-f) = hf/(2R) coth(hf/2kT)``. The single-sided classical
+    limit is ``kT/R``, i.e. the available power ``kT`` divided by ``R``.
 
-    Math:
-        S_{II}(\omega) = \frac{hf}{2R} (\coth(\frac{hf}{2k_B T}) + 1) / 2  (Structure varies by convention)
-    
-    Args:
-        T (float or np.ndarray): Temperature in Kelvin [K].
-        f (float): Frequency in Hertz [Hz].
+    This is the convention used by :func:`Sii_A2dBm`, :func:`Sii_D2S`,
+    :func:`Sii2T_Double`, and :func:`S_transmission`. It is one quarter of the
+    short-circuit current PSD ``S_short(+f) = 2hf/R (n_B + 1)``
+    (Clerk et al., Rev. Mod. Phys. 82, 1155 (2010), Appendix D). Do not apply a
+    global factor of four here: that would overcount measured dBm/Hz power and
+    every attenuator stage. A port explicitly treated as a short (such as the
+    inductive XY control line in :class:`XYRelaxationAnalyzer`) gets its
+    four-times-larger rate from the circuit formula for that port.
 
-    Returns:
-        Union[float, np.ndarray]: Current noise spectral density [A^2/Hz].
-    """
-    if isinstance(T, (int, float)):
-        if T == 0:
-            return 0
-        else:
-            # Logic: np.coth(x) = 1 / np.tanh(x)
-            x = h * f / (2 * kb * T)
-            Si = h * f / R * (1 / np.tanh(x) + 1) / 4
-            return Si
-
-    if isinstance(T, np.ndarray):
-        Si = np.zeros_like(T, dtype=float)
-        mask = T != 0
-        
-        if np.any(mask):
-            val_T = T[mask]
-            x = h * f / (2 * kb * val_T)
-            
-            Si[mask] = h * f / R * (1 / np.tanh(x) + 1) / 4
-            
-        return Si
-
-def Sii2T_Double(S: Union[float, int, np.ndarray], f: float, R: float = 50) -> Union[float, np.ndarray]:
-    """
-    Inverse function of T2SDouble. Calculates the noise temperature corresponding 
-    to a given current noise spectral density.
+    Unlike the historical implementation, the zero-temperature limit keeps the
+    positive-frequency vacuum term and is continuous as ``T -> 0+``:
+    ``S(+f, 0) = hf/(2R)`` and ``S(-f, 0) = 0``. At DC the classical limit
+    ``kT/(2R)`` is returned.
 
     Args:
-        S (float or np.ndarray): Current noise spectral density [A^2/Hz].
-        f (float): Frequency in Hertz [Hz].
+        T: Temperature in kelvin, scalar or broadcastable array.
+        f: Signed frequency in hertz, scalar or broadcastable array.
+        R: Matched load resistance in ohms.
 
     Returns:
-        Union[float, np.ndarray]: Noise temperature in Kelvin [K].
+        Two-sided current PSD in A^2/Hz, with the shape of the broadcast inputs.
     """
-    if isinstance(S, (int, float)):
-        if S == 0:
-            return 0
-        else:
-            # Inversion of the Bose-Einstein factor derived from S formula
-            T = -h * f / kb / np.log(1 - 2 * h * f / 4 / S / R)
-            return T
-            
-    if isinstance(S, np.ndarray):
-        T = np.array([
-            -h * f / kb / np.log(1 - 2 * h * f / 4 / s / R) 
-            if s != 0 else 0 
-            for s in S
-        ])
-        return T
+    if not np.isfinite(R) or R <= 0:
+        raise ValueError("R must be finite and positive.")
+    temperature, frequency = np.broadcast_arrays(
+        np.asarray(T, dtype=float), np.asarray(f, dtype=float)
+    )
+    if np.any(~np.isfinite(temperature)) or np.any(temperature < 0):
+        raise ValueError("Noise temperature must be finite and non-negative.")
+    if np.any(~np.isfinite(frequency)):
+        raise ValueError("Frequency must be finite.")
 
-def T2Sii_Single(T: Union[float, int, np.ndarray], f: float, R: float = 50) -> Union[float, np.ndarray]:
+    # Avoid 0 * inf at DC while keeping the hf*n thermal term elsewhere.
+    occupation_frequency = np.where(frequency == 0, 1.0, np.abs(frequency))
+    occupation = np.asarray(temp2nbar(temperature, occupation_frequency))
+    thermal = np.asarray(kb * temperature, dtype=float)
+    np.multiply(
+        np.abs(h * frequency),
+        occupation,
+        out=thermal,
+        where=frequency != 0,
+    )
+    vacuum = np.maximum(h * frequency, 0.0)
+    result = (thermal + vacuum) / (2 * R)
+    return result[()] if result.ndim == 0 else result
+
+
+def Sii2T_Double(
+    S: Union[float, int, np.ndarray],
+    f: Union[float, np.ndarray],
+    R: float = 50,
+) -> Union[float, np.ndarray]:
+    r"""Invert the matched-load two-sided current PSD to temperature.
+
+    Uses the same convention as :func:`T2Sii_Double`. Densities at or below
+    the positive-frequency vacuum floor ``hf/(2R)`` map to 0 K.
     """
-    Calculates single-sided spectral density by summing positive and negative frequency components.
-    
-    Args:
-        T (float or np.ndarray): Temperature [K].
-        f (float): Frequency [Hz].
+    if not np.isfinite(R) or R <= 0:
+        raise ValueError("R must be finite and positive.")
+    density, frequency = np.broadcast_arrays(
+        np.asarray(S, dtype=float), np.asarray(f, dtype=float)
+    )
+    if np.any(~np.isfinite(frequency)):
+        raise ValueError("Frequency must be finite.")
+    vacuum = np.abs(h * frequency) / (2 * R)
+    thermal = np.maximum(
+        density - np.where(frequency > 0, vacuum, 0.0),
+        0.0,
+    )
+    with np.errstate(divide='ignore', invalid='ignore'):
+        temperature = np.abs(h * frequency) / kb / np.log1p(vacuum / thermal)
+    temperature = np.where(
+        frequency == 0,
+        thermal * (2 * R) / kb,
+        temperature,
+    )
+    return temperature[()] if temperature.ndim == 0 else temperature
 
-    Returns:
-        Union[float, np.ndarray]: Single-sided noise spectral density.
+def T2Sii_Single(
+    T: Union[float, int, np.ndarray],
+    f: Union[float, np.ndarray],
+    R: float = 50,
+) -> Union[float, np.ndarray]:
+    """Sum the matched-load positive and negative sidebands.
+
+    The classical single-sided limit is ``kT/R``; at zero temperature the
+    result is the single-sided vacuum noise ``hf/(2R)`` for ``f > 0``.
     """
-    # Sum of S(f) and S(-f) captures quantum asymmetry/vacuum fluctuations
-    return T2Sii_Double(T, f, R) + T2Sii_Double(T, -f,  R)
+    return T2Sii_Double(T, f, R) + T2Sii_Double(T, -np.asarray(f), R)
 
-def Sii2T_Single(S: Union[float, int, np.ndarray], f: float, R: float = 50) -> Union[float, np.ndarray]:
-    r"""
-    Inverse function of T2Sii_Single. Calculates the effective Noise Temperature 
-    from the Single-sided Current Noise Spectral Density.
-    
-    Based on the inverse of the Quantum Nyquist formula:
-        S_{single} = (hf / 2R) * coth(hf / 2k_B T)
-        => T = hf / (2 * k_B * arctanh(hf / 2RS))
-    
-    Args:
-        S (float or np.ndarray): Single-sided current noise spectral density [A^2/Hz].
-        f (float): Frequency [Hz].
-        R (float): Load resistance [Ohm]. Default is 50.
 
-    Returns:
-        Union[float, np.ndarray]: Noise Temperature [K]. 
-                                  Returns 0 if S is below the quantum vacuum limit.
+def Sii2T_Single(
+    S: Union[float, int, np.ndarray],
+    f: Union[float, np.ndarray],
+    R: float = 50,
+) -> Union[float, np.ndarray]:
+    r"""Invert a single-sided matched-load current PSD to kelvin.
+
+    The single-sided density is first decomposed into its negative-frequency
+    sideband, which has no vacuum contribution, and then inverted with
+    :func:`Sii2T_Double`. Values at the vacuum floor return 0 K.
     """
-
-    if f == 0:
-        return S * R / kb
-
-    S_vac = h * f / (2 * R)
-
-    if isinstance(S, (int, float)):
-        if S <= S_vac:
-            return 0.0
-        
-        val = np.arctanh(S_vac / S)
-        T = (h * f) / (2 * kb * val)
-        return T
-
-    elif isinstance(S, np.ndarray):
-        S = np.array(S, dtype=float)
-        T_out = np.zeros_like(S)
-        
-        valid_mask = S > S_vac
-        
-        if np.any(valid_mask):
-            val = np.arctanh(S_vac / S[valid_mask])
-            T_out[valid_mask] = (h * f) / (2 * kb * val)
-            
-        return T_out
+    negative_frequency = -np.abs(np.asarray(f, dtype=float))
+    return Sii2T_Double(
+        Sii_S2D(S, negative_frequency, R),
+        negative_frequency,
+        R,
+    )
 
 def Sii_D2S(S: Union[float, int, np.ndarray], f: Union[float, np.ndarray], R: float = 50) -> Union[float, np.ndarray]:
     r"""
@@ -270,7 +282,7 @@ def Sii_D2S(S: Union[float, int, np.ndarray], f: Union[float, np.ndarray], R: fl
         
     Math:
         S_{single} = 2 * S_{double} - \frac{hf}{2R}
-        (Note: hf/2R is the vacuum noise term that cancels out partially)
+        (Note: hf/2R is the matched-load vacuum term at positive f.)
 
     Args:
         S: Double-sided noise spectral density [A^2/Hz]
@@ -293,6 +305,9 @@ def Sii_S2D(S: Union[float, int, np.ndarray], f: Union[float, np.ndarray], R: fl
     
     Math:
         S_{double} = \frac{1}{2} S_{single} + \frac{hf}{4R}
+
+    The vacuum term assumes the matched-load convention of T2Sii_Double; it is
+    not the four-times-larger short-circuit current convention.
     
     Args:
         S (Union[float, int, np.ndarray]): Single-sided noise spectral density [A^2/Hz].
@@ -447,6 +462,17 @@ def S_transmission(S_in: Union[float, np.ndarray],
         S_{out} = S_{in} * A + S_{thermal} * (1 - A)
         Where A is the power transmission factor (0 < A <= 1). This rule is
         applied to every stage, including the first stage in the chain.
+
+    Convention:
+        ``S_in``, ``S_thermal`` and ``S_out`` are matched-load, two-sided
+        current PSDs at the requested signed frequency, exactly as returned by
+        :func:`T2Sii_Double`. The stage reservoir therefore contributes its
+        positive-frequency vacuum term at ``T = 0`` as well as its thermal
+        occupation. At ``T = 0`` and no input noise, ``S_out`` remains
+        ``hf/(2R)`` instead of decaying with attenuation. Do not substitute the
+        short-circuit current PSD (four times larger) for only the chain or
+        only the input: the dBm/Hz calibration uses the same matched-load
+        convention, and a shorted XY port is handled by its own circuit rate.
 
     Args:
         S_in (float or np.ndarray): Input noise spectral density [A^2/Hz].
@@ -1329,6 +1355,5 @@ def thermal_photon_noise_fit(
         valid_mask=valid_mask,
         robust_fit=robust_fit,
     )
-
 
 

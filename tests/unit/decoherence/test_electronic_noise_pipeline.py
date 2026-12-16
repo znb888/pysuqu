@@ -4,6 +4,7 @@ from io import StringIO
 from unittest.mock import patch
 
 import numpy as np
+from scipy.constants import h, k
 from scipy.optimize import curve_fit
 
 from tests.support import install_test_stubs
@@ -14,9 +15,64 @@ import pysuqu.decoherence.electronics as electronics_module
 from pysuqu.decoherence.electronics import ElectronicNoise, S_transmission, Sii2T_Double
 from pysuqu.decoherence.results import NoiseFitResult
 from pysuqu.funclib.mathlib import find_knee_point, inverse_func
+from pysuqu.funclib.noisemodel import (
+    Sii2T_Single,
+    Sii_D2S,
+    T2Sii_Double,
+    T2Sii_Single,
+)
 
 
 class ElectronicNoisePipelineTests(unittest.TestCase):
+    def test_matched_wave_preserves_vacuum_and_classical_power(self):
+        f, resistance = 5e9, 75.0
+        vacuum = h * f / (2 * resistance)
+        frequencies = np.array([-f, 0.0, f])
+        with np.errstate(all='raise'):
+            np.testing.assert_allclose(
+                T2Sii_Double(0.0, frequencies, resistance),
+                [0.0, 0.0, vacuum],
+                rtol=1e-14,
+                atol=0,
+            )
+            self.assertEqual(Sii2T_Double(vacuum, f, resistance), 0.0)
+            self.assertEqual(Sii2T_Single(vacuum, f, resistance), 0.0)
+            np.testing.assert_allclose(
+                T2Sii_Single(300.0, [0.0, 1e3], resistance) * resistance,
+                k * 300.0,
+                rtol=1e-14,
+                atol=0,
+            )
+            temperatures = np.array([0.005, 0.1, 0.035])
+            double = T2Sii_Double(temperatures, frequencies, resistance)
+            np.testing.assert_allclose(
+                Sii2T_Double(double, frequencies, resistance),
+                temperatures,
+                rtol=1e-12,
+            )
+            single = Sii_D2S(double, frequencies, resistance)
+            np.testing.assert_allclose(
+                Sii2T_Single(single[1:], frequencies[1:], resistance),
+                temperatures[1:],
+                rtol=1e-12,
+            )
+
+    def test_matched_wave_is_quarter_of_short_circuit_current_and_chain_keeps_vacuum(self):
+        f, resistance, temperature = 5e9, 50.0, 0.035
+        occupancy = 1 / np.expm1(h * f / (k * temperature))
+        matched_load = T2Sii_Double(temperature, f, resistance)
+        short_circuit = 2 * h * f / resistance * (occupancy + 1)
+        np.testing.assert_allclose(matched_load, short_circuit / 4, rtol=1e-14)
+
+        vacuum = T2Sii_Double(0.0, f, resistance)
+        attenuated = S_transmission(
+            vacuum,
+            f,
+            np.array([0.0, 0.0]),
+            np.array([10.0, 20.0]),
+        )
+        np.testing.assert_allclose(attenuated, vacuum, rtol=1e-14)
+
     @staticmethod
     def _sample_noise_inputs():
         freq = np.logspace(0, 6, 64)
@@ -111,7 +167,14 @@ class ElectronicNoisePipelineTests(unittest.TestCase):
                 'white_ref_freq',
                 'white_noise_temperature',
             ):
-                self.assertAlmostEqual(current[key], legacy[key], places=12)
+                # Tiny fit differences are amplified by the inverse
+                # temperature relation; compare on the correct relative scale.
+                np.testing.assert_allclose(
+                    current[key],
+                    legacy[key],
+                    rtol=1e-8,
+                    atol=0,
+                )
 
     def test_refresh_model_reuses_cached_smoothing_for_identical_pipeline_inputs(self):
         freq, psd = self._sample_noise_inputs()

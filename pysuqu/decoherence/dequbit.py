@@ -1222,10 +1222,12 @@ class XYNoiseDecoherence(Decoherence):
         drive_couple_type (str): How to interpret `couple_term` for XY coupling,
             default 'induc'. Supported values follow the drive-line helper:
             'induc'/'ind', 'capac'/'cap', 'ind+cap', and 'cap+ind'.
-        include_drive_loss (bool): Whether `cal_t1()` includes passive 50 Ohm
-            control-line loss in addition to noise-induced relaxation.
-        line_impedance_ohm (float): Control-line impedance used for drive-line
-            loss and capacitive voltage-noise conversion, default 50 Ohm.
+        include_drive_loss (bool): Deprecated compatibility flag. A single
+            thermal port always includes its spontaneous emission exactly
+            once; False only emits a warning and does not remove the vacuum
+            rate. Use ``t1_noise`` for the stimulated contribution alone.
+        line_impedance_ohm (float): Load impedance of the XY circuit used by
+            the circuit decay-rate helper, default 50 Ohm.
         couple_type (str): Fixed to 'xy' (auto-set, do not provide)
         noise_type (str): Noise type, default '1f' ('1f' | 'white' | 'constant')
         noise_prop (str): Noise propagation mode, default 'single'
@@ -1319,8 +1321,11 @@ class XYNoiseDecoherence(Decoherence):
         Returns:
             T1Result: Structured relaxation result in seconds. `value` matches
                 the compatibility attribute `self.T1`, while `fit_diagnostics`
-                exposes the calculated `gamma_up` and `gamma_down` rates in
-                `1/s`.
+                exposes the rates in `1/s`. The single-port rates satisfy
+                `gamma_down - gamma_up = gamma_drive` and
+                `gamma_down_noise = gamma_up`. `t1_noise` contains only the
+                stimulated contribution; `t1_drive` is the zero-temperature
+                limit.
         """
         analysis = self.xy_analyzer.calculate_t1(
             noise_output=self.noise.output_stage,
@@ -1349,7 +1354,10 @@ class XYNoiseDecoherence(Decoherence):
                 't1_drive': float(self.T1_drive),
                 't1_total': float(self.T1),
                 'drive_couple_type': self.drive_couple_type,
-                'include_drive_loss': self.include_drive_loss,
+                'include_drive_loss': analysis.get(
+                    'include_drive_loss',
+                    self.include_drive_loss,
+                ),
             },
         )
         if is_print:
@@ -1602,6 +1610,9 @@ class RNoiseDecoherence(Decoherence):
         used by `ElectronicNoise`, so the internal affine calculation uses
         double-sided current PSD:
         `S_out_double = chain_gain * S_in_double + chain_added_noise_double`.
+        Both sides use the matched-load convention of `T2Sii_Double`; the
+        transmitted and attenuator-generated zero-point noise are therefore
+        retained explicitly.
         The returned room-temperature noise floor is reported in the usual
         single-sided dBm/Hz convention, with explicit double-sided fields kept
         for auditability. Provide exactly one of `measured_output_temperature`
@@ -1669,33 +1680,35 @@ class RNoiseDecoherence(Decoherence):
             source = "temperature"
 
         attenuation_linear = 10 ** (-attenuations_db / 10)
-        chain_gain = float(attenuation_linear[0])
-        chain_added_noise = float(T2Sii_Double(temperatures[0], read_freq, R=resistance))
-        stage_added_noises = [chain_added_noise]
-
-        for stage_idx in range(1, temperatures.size):
-            stage_gain = float(attenuation_linear[stage_idx])
-            stage_thermal_noise = float(
-                T2Sii_Double(temperatures[stage_idx], read_freq, R=resistance)
-            )
+        vacuum = float(T2Sii_Double(0.0, read_freq, R=resistance))
+        chain_gain = 1.0
+        chain_added_noise = 0.0
+        stage_added_noises = []
+        stage_added_noises_single = []
+        stage_psds = T2Sii_Double(temperatures, read_freq, R=resistance)
+        for stage_gain, stage_thermal_noise in zip(attenuation_linear, stage_psds):
             chain_added_noise = (
                 stage_gain * chain_added_noise
                 + (1 - stage_gain) * stage_thermal_noise
             )
             chain_gain *= stage_gain
             stage_added_noises.append(chain_added_noise)
+            # Only the fraction replaced by the attenuators is added noise.
+            stage_added_noises_single.append(
+                2 * chain_added_noise - (1 - chain_gain) * vacuum
+            )
 
         output_psd = float(T2Sii_Double(output_temperature, read_freq, R=resistance))
-        if output_psd < chain_added_noise and not np.isclose(
+        floor_psd = chain_added_noise + chain_gain * vacuum
+        model_floor_temperature = float(
+            Sii2T_Double(floor_psd, read_freq, R=resistance)
+        )
+        if output_psd < floor_psd and not np.isclose(
             output_psd,
-            chain_added_noise,
+            floor_psd,
             rtol=1e-12,
             atol=0.0,
         ):
-            with np.errstate(invalid="ignore", divide="ignore"):
-                model_floor_temperature = float(
-                    Sii2T_Double(chain_added_noise, read_freq, R=resistance)
-                )
             raise ValueError(
                 "measured output noise is below the configured chain thermal floor: "
                 f"measured {output_temperature:.6g} K, "
@@ -1705,7 +1718,7 @@ class RNoiseDecoherence(Decoherence):
         if chain_gain <= 0:
             raise ValueError("Total attenuation underflowed to zero; cannot invert chain.")
 
-        input_psd = max(0.0, (output_psd - chain_added_noise) / chain_gain)
+        input_psd = vacuum + max(0.0, output_psd - floor_psd) / chain_gain
         output_psd_single = max(
             0.0,
             float(Sii_D2S(output_psd, read_freq, R=resistance)),
@@ -1714,22 +1727,10 @@ class RNoiseDecoherence(Decoherence):
             0.0,
             float(Sii_D2S(input_psd, read_freq, R=resistance)),
         )
-        chain_added_noise_single = max(
-            0.0,
-            float(Sii_D2S(chain_added_noise, read_freq, R=resistance)),
+        chain_added_noise_single = stage_added_noises_single[-1]
+        input_temperature = float(
+            Sii2T_Double(input_psd, read_freq, R=resistance)
         )
-        stage_added_noises_single = tuple(
-            max(0.0, float(Sii_D2S(value, read_freq, R=resistance)))
-            for value in stage_added_noises
-        )
-
-        if input_psd == 0:
-            input_temperature = 0.0
-        else:
-            with np.errstate(invalid="ignore", divide="ignore"):
-                input_temperature = float(
-                    Sii2T_Double(input_psd, read_freq, R=resistance)
-                )
         input_noise_floor_double_dbm = (
             -np.inf
             if input_psd == 0
@@ -1740,11 +1741,6 @@ class RNoiseDecoherence(Decoherence):
             if input_psd_single == 0
             else float(Sii_A2dBm(input_psd_single, R=resistance))
         )
-        with np.errstate(invalid="ignore", divide="ignore"):
-            model_floor_temperature = float(
-                Sii2T_Double(chain_added_noise, read_freq, R=resistance)
-            )
-
         result = {
             "source": source,
             "internal_psd_convention": "double-sided current PSD",
@@ -1766,7 +1762,7 @@ class RNoiseDecoherence(Decoherence):
             "chain_added_noise_psd_single_A2_per_Hz": chain_added_noise_single,
             "chain_floor_temperature_K": model_floor_temperature,
             "stage_added_noise_psd_double_A2_per_Hz": tuple(stage_added_noises),
-            "stage_added_noise_psd_single_A2_per_Hz": stage_added_noises_single,
+            "stage_added_noise_psd_single_A2_per_Hz": tuple(stage_added_noises_single),
         }
         self.room_noise_floor_result = result
 
