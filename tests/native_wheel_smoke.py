@@ -18,6 +18,7 @@ MODULES = (
     'test_propagation_options', 'test_prepared_propagation', 'test_prepared_gates',
     'test_native_propagation', 'test_native_structured_propagation',
     'test_native_open_propagation', 'test_native_krylov_propagation',
+    'test_predistortion_api',
 )
 
 

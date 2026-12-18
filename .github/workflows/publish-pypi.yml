@@ -165,11 +165,13 @@ jobs:
           pattern: distributions-*
           merge-multiple: true
           path: dist
+      - name: Select release notes for the tag
+        run: echo "RELEASE_NOTES=docs/releases/${RELEASE_TAG#v}.md" >> "$GITHUB_ENV"
       - name: Create or update GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           name: ${{ env.RELEASE_TAG }}
-          body_path: docs/releases/2.1.2.md
+          body_path: ${{ env.RELEASE_NOTES }}
           fail_on_unmatched_files: true
           files: dist/*

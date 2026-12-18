@@ -7,7 +7,9 @@ these names at the end for backwards compatibility.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import sys
+from dataclasses import MISSING, dataclass, field, fields
+from inspect import Parameter, Signature
 from pathlib import Path
 from typing import Any, Dict, Iterable, Literal, Optional, Sequence, Tuple, Union
 
@@ -1683,7 +1685,35 @@ class StrictDiscreteInverseDesign:
         return np.asarray(output, dtype=np.complex128), np.asarray(final_state, dtype=np.complex128)
 
 
-@dataclass(kw_only=True)
+def _keyword_only_stage(cls):
+    """Keep required model/design keywords after inherited defaults on Python 3.9."""
+    if sys.version_info >= (3, 10):
+        return dataclass(kw_only=True)(cls)
+
+    # These stages have only required fields and constant defaults. Let Signature
+    # enforce the same keyword-only contract as dataclasses on newer Python.
+    cls = dataclass(init=False)(cls)
+    signature = Signature([
+        Parameter(
+            f.name, Parameter.KEYWORD_ONLY, annotation=f.type,
+            default=Parameter.empty if f.default is MISSING else f.default,
+        )
+        for f in fields(cls) if f.init
+    ])
+
+    def __init__(self, **kwargs):
+        bound = signature.bind(**kwargs)
+        bound.apply_defaults()
+        for name, value in bound.arguments.items():
+            setattr(self, name, value)
+        self.__post_init__()
+
+    cls.__init__ = __init__
+    cls.__signature__ = signature
+    return cls
+
+
+@_keyword_only_stage
 class DiscreteStateSpaceStage(BaseTransmissionStage):
     """Transmission stage for a sampled SISO state-space model."""
 
@@ -1798,7 +1828,7 @@ class DiscreteStateSpaceStage(BaseTransmissionStage):
         return f"{self.name}[states={self.model.n_states}, {'retain' if self.retain_state else 'reset'}]"
 
 
-@dataclass(kw_only=True)
+@_keyword_only_stage
 class StrictDiscreteInverseStage(BaseTransmissionStage):
     """Transmission stage applying a designed causal discrete inverse."""
 
@@ -2145,7 +2175,7 @@ def design_mimo_discrete_inverse(
     )
 
 
-@dataclass(kw_only=True)
+@_keyword_only_stage
 class MIMODiscreteInverseStage(BaseBundleTransmissionStage):
     """Stateful bundle stage for a MIMO discrete inverse realization."""
 

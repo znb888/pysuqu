@@ -56,6 +56,12 @@ pip install -e .
   S-parameters, digital precorrection, and multi-line MIMO propagation
 - `demo/` for end-to-end notebook examples
 
+### What's New In 2.1.3
+
+[Version 2.1.3](https://github.com/znb888/pysuqu/blob/main/docs/releases/2.1.3.md)
+restores Python 3.9 predistortion imports, fixes thermal population and XY
+relaxation calculations, and adds PSD analysis and drive-line modeling tools.
+
 ### What's New In 2.1.2
 
 Version `2.1.2` extends the prepared propagation and optional C++ simulation acceleration:
@@ -143,6 +149,12 @@ pip install -e .
 - `pysuqu.decoherence`：退相干与噪声分析工作流
 - 传输链仿真：AWG/量子比特参考面、Touchstone S 参数、数字预校正与多线 MIMO 传播
 - `demo/`：端到端 notebook 示例
+
+### 2.1.3 更新
+
+[2.1.3](https://github.com/znb888/pysuqu/blob/main/docs/releases/2.1.3.md)
+修复了 Python 3.9 下的预校正模块导入问题，纠正了热布居和 XY 弛豫计算，
+并新增 PSD 分析和驱动线建模工具。
 
 ### 2.1.2 新增内容
 

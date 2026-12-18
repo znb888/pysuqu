@@ -22,6 +22,7 @@ the place to decide which public guide or reference to open next.
 - [architecture/refactor-status.md](architecture/refactor-status.md) for the
   current public module status
 - [guides/code-style.md](guides/code-style.md) for development conventions
+- [releases/2.1.3.md](releases/2.1.3.md) for Python 3.9 compatibility, noise analysis, and drive models
 - [releases/2.1.2.md](releases/2.1.2.md) for prepared propagation, caches, and native acceleration
 - [releases/2.0.4.md](releases/2.0.4.md) for the transmission-chain release
   summary and validation record

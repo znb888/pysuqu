@@ -1,10 +1,16 @@
 """Synthetic contracts for the public predistortion design helpers."""
 
+from dataclasses import replace
 import unittest
 
 import numpy as np
 
 from pysuqu.funclib.predistortion import (
+    DiscreteStateSpaceStage,
+    MIMODiscreteInverseDesign,
+    MIMODiscreteInverseStage,
+    StrictDiscreteInverseDesign,
+    StrictDiscreteInverseStage,
     apply_derivative_precorrection,
     compute_derivative_basis,
     design_sampled_fir_inverse,
@@ -15,6 +21,28 @@ from pysuqu.funclib.predistortion import (
 
 
 class PredistortionApiTests(unittest.TestCase):
+    def test_discrete_stages_require_keywords_and_validate_state(self):
+        model = discretize_zoh_state_space([[-0.3]], [[1.0]], [[1.0]], [[0.0]], 0.1)
+        cases = (
+            (DiscreteStateSpaceStage, "model", model),
+            (StrictDiscreteInverseStage, "design", StrictDiscreteInverseDesign([1.0], [1.0])),
+            (MIMODiscreteInverseStage, "design", MIMODiscreteInverseDesign(model)),
+        )
+        for stage_type, key, value in cases:
+            with self.subTest(stage=stage_type.__name__):
+                with self.assertRaises(TypeError):
+                    stage_type()
+                with self.assertRaises(TypeError):
+                    stage_type(value)
+                stage = stage_type(**{key: value}, name="test", retain_state=True)
+                self.assertIs(getattr(stage, key), value)
+                self.assertEqual(stage.name, "test")
+                self.assertEqual(stage.tail_samples, 128)
+                self.assertFalse(stage.is_lti)
+                self.assertTrue(replace(stage, retain_state=False).is_lti)
+                with self.assertRaises(ValueError):
+                    replace(stage, tail_samples=0)
+
     def test_causal_derivative_and_phase_metadata(self):
         values = np.linspace(0.0, 1.0, 12, dtype=np.complex128)
         basis, scales = compute_derivative_basis(
