@@ -107,7 +107,7 @@ jobs:
             arch: x86_64
           - os: windows-2022
             arch: AMD64
-          - os: macos-15
+          - os: macos-26
             arch: arm64
           - os: macos-15-intel
             arch: x86_64
