@@ -447,6 +447,8 @@ def process_h5_groups(
         raise ValueError(f"Unknown PSD mode {requested_mode!r}. Use one of: {', '.join(PSD_MODE_SPECS)}")
     pair = PSD_ONESIDED_PAIR if requested_mode in PSD_ONESIDED_PAIR else PSD_HISTORICAL_PAIR
     xy_mode, power_mode = pair
+    # Keep the original HDF5 key order, with centered XY noise first.
+    mode_order = dict.fromkeys((*PSD_HISTORICAL_PAIR, *PSD_MODE_SPECS))
 
     with h5py.File(path_obj, "r") as h5:
         sample_paths: list[str] = []
@@ -500,7 +502,8 @@ def process_h5_groups(
             frequency = np.asarray(arrays["frequency"], dtype=float)
             bandwidth = np.asarray(arrays["bandwidth"], dtype=float)
             psd_by_mode = {}
-            for key, spec in PSD_MODE_SPECS.items():
+            for key in mode_order:
+                spec = PSD_MODE_SPECS[key]
                 if all(arrays[field] is not None for field in spec.fields):
                     _, psd_by_mode[key] = process_psd(
                         frequency, bandwidth, key, **{field: arrays[field] for field in spec.fields}

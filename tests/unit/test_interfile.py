@@ -186,7 +186,17 @@ class OptionalHDF5Tests(unittest.TestCase):
                     self.assertEqual(item["psd_mode"], canonical)
                     self.assertEqual(item["psd_units"], "V^2" if mode == "rpwr_raw" else "V^2/Hz")
                     np.testing.assert_array_equal(item["psd"], [expected[canonical]])
-                    self.assertEqual(set(item["psd_by_mode"]), set(expected))
+                    self.assertEqual(
+                        list(item["psd_by_mode"]),
+                        [
+                            "xy_stddev2_over_bandwidth",
+                            "rpwr_over_bandwidth",
+                            "rpwr_raw",
+                            "rstddev2_over_bandwidth",
+                            "xy_psd_onesided",
+                            "rpwr_psd_onesided",
+                        ],
+                    )
                     for key, value in expected.items():
                         np.testing.assert_array_equal(item["psd_by_mode"][key], [value])
                     self.assertAlmostEqual(
