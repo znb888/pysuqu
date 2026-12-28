@@ -10,6 +10,7 @@ from __future__ import annotations
 import csv
 import os
 import re
+import warnings
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence, Union
 
@@ -372,7 +373,12 @@ def _h5_dataset_vector(group: Any, name: str) -> Optional[np.ndarray]:
     """Read one optional HDF5 dataset as a detached finite-agnostic vector."""
     if name not in group:
         return None
-    return np.asarray(group[name][()], dtype=float).reshape(-1)
+    dataset = group[name]
+    # Sweepers can retain empty placeholders for channels they did not record.
+    # Keep required axes in length validation, even when their length is zero.
+    if name not in ("frequency", "bandwidth") and not dataset.size:
+        return None
+    return np.asarray(dataset[()], dtype=float).reshape(-1)
 
 
 def process_h5_groups(
@@ -381,7 +387,7 @@ def process_h5_groups(
     *,
     group_selector: Optional[Union[str, Sequence[str]]] = None,
     group_name: Optional[Union[str, Sequence[str]]] = None,
-    mode: str = "xy_stddev2_over_bandwidth",
+    mode: str = "xy_psd_onesided",
     output_dir: Optional[PathInput] = None,
     save_csv: bool = False,
     strict_lengths: bool = True,
@@ -394,7 +400,28 @@ def process_h5_groups(
     is keyed by each matching sample path and contains detached arrays under
     ``freq`` and ``psd``.  HDF5 remains an optional dependency and is loaded
     only when this function is called.
+
+    See :func:`.noisemodel.process_psd` for all six canonical modes. Use
+    ``xy_psd_onesided`` (default) or ``rpwr_psd_onesided`` for RMS quadratures
+    and one-sided LPF NEPBW. Missing X/Y deviations trigger a warning and a
+    fallback to total one-sided power, which includes the coherent mean.
+    Old aliases ``xy_stddev``, ``rpwr`` and ``rstddev`` retain their /B
+    definitions. Historical XY still falls back silently to historical rpwr.
+
+    Each item records the canonical ``requested_psd_mode``, resolved
+    ``psd_mode``, ``psd_source``, ``psd_normalization``, ``bandwidth_convention``
+    and ``psd_units``. All available traces are in ``psd_by_mode``. Save this
+    metadata alongside exports if needed. CSV retains its two original
+    columns (``frequency`` in Hz, ``psd`` in the selected units).
     """
+    from .noisemodel import (
+        PSD_HISTORICAL_PAIR,
+        PSD_MODE_SPECS,
+        PSD_ONESIDED_PAIR,
+        compare_psd,
+        process_psd,
+    )
+
     h5py = _require_h5py()
     selectors = [item for item in (group_id, group_selector, group_name) if item is not None]
     if len(selectors) > 1:
@@ -416,7 +443,10 @@ def process_h5_groups(
     path_obj = _as_path(path)
     results: dict[str, dict[str, Any]] = {}
 
-    from .noisemodel import compare_psd, process_psd
+    if requested_mode not in PSD_MODE_SPECS:
+        raise ValueError(f"Unknown PSD mode {requested_mode!r}. Use one of: {', '.join(PSD_MODE_SPECS)}")
+    pair = PSD_ONESIDED_PAIR if requested_mode in PSD_ONESIDED_PAIR else PSD_HISTORICAL_PAIR
+    xy_mode, power_mode = pair
 
     with h5py.File(path_obj, "r") as h5:
         sample_paths: list[str] = []
@@ -469,46 +499,23 @@ def process_h5_groups(
 
             frequency = np.asarray(arrays["frequency"], dtype=float)
             bandwidth = np.asarray(arrays["bandwidth"], dtype=float)
-            psd_by_mode: dict[str, np.ndarray] = {}
-            if arrays["xstddev"] is not None and arrays["ystddev"] is not None:
-                _, psd_by_mode["xy_stddev2_over_bandwidth"] = process_psd(
-                    frequency,
-                    bandwidth,
-                    "xy_stddev2_over_bandwidth",
-                    xstddev=arrays["xstddev"],
-                    ystddev=arrays["ystddev"],
-                )
-            if arrays["rpwr"] is not None:
-                _, psd_by_mode["rpwr_over_bandwidth"] = process_psd(
-                    frequency,
-                    bandwidth,
-                    "rpwr_over_bandwidth",
-                    rpwr=arrays["rpwr"],
-                )
-                _, psd_by_mode["rpwr_raw"] = process_psd(
-                    frequency,
-                    bandwidth,
-                    "rpwr_raw",
-                    rpwr=arrays["rpwr"],
-                )
-            if arrays["rstddev"] is not None:
-                _, psd_by_mode["rstddev2_over_bandwidth"] = process_psd(
-                    frequency,
-                    bandwidth,
-                    "rstddev2_over_bandwidth",
-                    rstddev=arrays["rstddev"],
-                )
-            if not psd_by_mode:
-                raise ValueError(f"HDF5 group {sample_path} contains no supported PSD fields.")
+            psd_by_mode = {}
+            for key, spec in PSD_MODE_SPECS.items():
+                if all(arrays[field] is not None for field in spec.fields):
+                    _, psd_by_mode[key] = process_psd(
+                        frequency, bandwidth, key, **{field: arrays[field] for field in spec.fields}
+                    )
+
             resolved_mode = requested_mode
-            if resolved_mode not in psd_by_mode and (
-                requested_mode == "xy_stddev2_over_bandwidth"
-                and "rpwr_over_bandwidth" in psd_by_mode
-            ):
-                # Many Zurich sweeper exports contain only ``rpwr``.  Keep the
-                # XY representation as the preferred mode when available, but
-                # use the equivalent power trace when it is not present.
-                resolved_mode = "rpwr_over_bandwidth"
+            if requested_mode == xy_mode and xy_mode not in psd_by_mode and power_mode in psd_by_mode:
+                resolved_mode = power_mode
+                if requested_mode in PSD_ONESIDED_PAIR:
+                    warnings.warn(
+                        f"{sample_path}: {xy_mode} unavailable. Falling back to {power_mode} "
+                        "(total power including the coherent mean).",
+                        UserWarning,
+                        stacklevel=2,
+                    )
             if resolved_mode not in psd_by_mode:
                 available = ", ".join(sorted(psd_by_mode))
                 raise ValueError(
@@ -516,13 +523,8 @@ def process_h5_groups(
                     f"available modes: {available}."
                 )
 
-            selected_psd = psd_by_mode[resolved_mode]
-            source_labels = {
-                "xy_stddev2_over_bandwidth": "xy_stddev",
-                "rpwr_over_bandwidth": "rpwr",
-                "rpwr_raw": "rpwr_raw",
-                "rstddev2_over_bandwidth": "rstddev",
-            }
+            spec = PSD_MODE_SPECS[resolved_mode]
+            factor = spec.bandwidth_factor
             item: dict[str, Any] = {
                 "group_id": sample_path.split("/", 1)[0],
                 "sample_path": sample_path,
@@ -530,20 +532,22 @@ def process_h5_groups(
                 "freq": frequency.copy(),
                 "frequency": frequency.copy(),
                 "bandwidth": bandwidth.copy(),
-                "psd": np.asarray(selected_psd, dtype=float).copy(),
-                "psd_source": source_labels[resolved_mode],
+                "psd": psd_by_mode[resolved_mode].copy(),
+                "psd_source": spec.source,
                 "psd_mode": resolved_mode,
                 "requested_psd_mode": requested_mode,
-                "psd_by_mode": {
-                    key: np.asarray(values, dtype=float).copy()
-                    for key, values in psd_by_mode.items()
-                },
+                "psd_normalization": {2: "1/(2*bandwidth)", 1: "1/bandwidth", None: "none"}[factor],
+                "bandwidth_convention": {
+                    2: "one-sided LPF NEPBW (Hz)",
+                    1: "reported bandwidth (Hz)",
+                    None: "unused",
+                }[factor],
+                "psd_units": "V^2" if factor is None else "V^2/Hz",
+                "psd_by_mode": psd_by_mode,
             }
-            if "xy_stddev2_over_bandwidth" in psd_by_mode and "rpwr_over_bandwidth" in psd_by_mode:
+            if xy_mode in psd_by_mode and power_mode in psd_by_mode:
                 item["crosscheck"] = compare_psd(
-                    frequency,
-                    psd_by_mode["xy_stddev2_over_bandwidth"],
-                    psd_by_mode["rpwr_over_bandwidth"],
+                    frequency, psd_by_mode[xy_mode], psd_by_mode[power_mode]
                 )
 
             if save_csv:
@@ -575,7 +579,7 @@ def process_psd_inh5groups(
     *,
     group_selector: Optional[Union[str, Sequence[str]]] = None,
     group_name: Optional[Union[str, Sequence[str]]] = None,
-    mode: str = "xy_stddev2_over_bandwidth",
+    mode: str = "xy_psd_onesided",
     output_dir: Optional[PathInput] = None,
     save_csv: bool = False,
     strict_lengths: bool = True,

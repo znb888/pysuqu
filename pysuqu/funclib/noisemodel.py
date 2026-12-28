@@ -8,6 +8,7 @@ since 2025-12-10
 import numpy as np
 from numpy.typing import NDArray
 from scipy.constants import h, hbar, Boltzmann
+from typing import NamedTuple as _NamedTuple
 from typing import List, Literal, Mapping, Optional, Sequence, Tuple, Union
 
 kb = Boltzmann
@@ -794,57 +795,96 @@ def find_psd_peaks(
     return peak_results if multi_trace else peak_results["psd"]
 
 
-PSD_MODES = (
-    "rpwr_over_bandwidth",
-    "rpwr_raw",
-    "xy_stddev2_over_bandwidth",
-    "rstddev2_over_bandwidth",
-)
+class _PSDMode(_NamedTuple):
+    source: str
+    fields: tuple[str, ...]
+    bandwidth_factor: Optional[int]  # None for raw power
+    label: str
 
-PSD_MODE_LABELS = {
-    "rpwr_over_bandwidth": "rpwr / bandwidth",
-    "rpwr_raw": "rpwr (raw)",
-    "xy_stddev2_over_bandwidth": "(xstddev^2 + ystddev^2) / bandwidth",
-    "rstddev2_over_bandwidth": "rstddev^2 / bandwidth",
+
+# Preserve the original iteration order for callers comparing historical modes.
+PSD_MODE_SPECS = {
+    "rpwr_over_bandwidth": _PSDMode(
+        "rpwr", ("rpwr",), 1, "Historical total: rpwr / bandwidth"
+    ),
+    "rpwr_raw": _PSDMode(
+        "rpwr_raw", ("rpwr",), None, "Diagnostic: raw rpwr (V^2)"
+    ),
+    "xy_stddev2_over_bandwidth": _PSDMode(
+        "xy_stddev", ("xstddev", "ystddev"), 1,
+        "Historical centered: (xstddev^2 + ystddev^2) / bandwidth",
+    ),
+    "rstddev2_over_bandwidth": _PSDMode(
+        "rstddev", ("rstddev",), 1, "Diagnostic: rstddev^2 / bandwidth"
+    ),
+    "xy_psd_onesided": _PSDMode(
+        "xy_stddev", ("xstddev", "ystddev"), 2,
+        "One-sided centered: (xstddev^2 + ystddev^2) / (2 * bandwidth)",
+    ),
+    "rpwr_psd_onesided": _PSDMode(
+        "rpwr", ("rpwr",), 2, "One-sided total: rpwr / (2 * bandwidth)"
+    ),
+}
+PSD_MODES = tuple(PSD_MODE_SPECS)
+PSD_MODE_LABELS = {key: spec.label for key, spec in PSD_MODE_SPECS.items()}
+PSD_ONESIDED_PAIR = ("xy_psd_onesided", "rpwr_psd_onesided")
+PSD_HISTORICAL_PAIR = ("xy_stddev2_over_bandwidth", "rpwr_over_bandwidth")
+# Legacy group keys retain their historical normalization.
+PSD_LEGACY_KEYS = {
+    "psd_xy": "xy_stddev2_over_bandwidth",
+    "psd_rpwr": "rpwr_over_bandwidth",
+    "psd_rpwr_raw": "rpwr_raw",
+    "psd_rstddev": "rstddev2_over_bandwidth",
 }
 
 
 def process_psd(
     frequency: Union[float, np.ndarray],
     bandwidth: Union[float, np.ndarray],
-    mode: str = "xy_stddev2_over_bandwidth",
+    mode: str = "xy_psd_onesided",
     *,
     rpwr: Optional[Union[float, np.ndarray]] = None,
     xstddev: Optional[Union[float, np.ndarray]] = None,
     ystddev: Optional[Union[float, np.ndarray]] = None,
     rstddev: Optional[Union[float, np.ndarray]] = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Calculate one PSD representation from Zurich sweeper arrays.
+    """Convert RMS-normalized lock-in sweep statistics to voltage spectra.
+
+    For locally white noise with one-sided PSD S, each quadrature has
+    variance S * B. B is the one-sided low-pass noise equivalent power
+    bandwidth (NEPBW) in Hz, which can differ from the -3 dB bandwidth.
+    These conversions apply to raw quadrature statistics. Do not apply
+    them to spectra already normalized per Hz.
+
+    In MFLI sweeps, ``bandwidth`` is the one-sided LPF NEPBW. LabOne
+    Sweeper's ``Power R 1Hz Bandwidth`` matches ``rpwr_over_bandwidth``
+    (``rpwr / B = 2 * rpwr_psd_onesided``). Its expectation for zero-mean,
+    locally white noise is 2 * S.
 
     Args:
-        frequency: Frequency samples in Hz. Returned unchanged as a detached
-            one-dimensional array so callers can keep frequency and PSD aligned.
-        bandwidth: Resolution bandwidth for each sample in Hz.
-        mode: One of ``PSD_MODES``:
-            ``rpwr_over_bandwidth`` computes ``rpwr / bandwidth``;
-            ``rpwr_raw`` returns ``rpwr`` without normalization;
-            ``xy_stddev2_over_bandwidth`` computes
-            ``(xstddev**2 + ystddev**2) / bandwidth``;
-            ``rstddev2_over_bandwidth`` computes ``rstddev**2 / bandwidth``.
-        rpwr, xstddev, ystddev, rstddev: Raw sweeper arrays. Only the fields
-            required by the selected mode are required.
+        frequency: Sweep frequencies in Hz.
+        bandwidth: One-sided low-pass NEPBW B in Hz at each frequency.
+        mode: The default ``xy_psd_onesided`` returns centered noise
+            (xstddev**2 + ystddev**2) / (2 * B). ``rpwr_psd_onesided``
+            returns rpwr / (2 * B), including coherent mean power.
+            Historical ``xy_stddev2_over_bandwidth`` and ``rpwr_over_bandwidth``
+            divide the same numerators by B. ``rstddev2_over_bandwidth``
+            returns the signal-dependent radius variance divided by B.
+            ``rpwr_raw`` returns unnormalized power.
+        rpwr, xstddev, ystddev, rstddev: Mean squared magnitude in V^2
+            and standard deviations in V. Only the selected fields are needed.
 
     Returns:
-        A ``(frequency, values)`` tuple. Values retain non-finite results from
-        invalid input; callers can decide whether to filter or diagnose them.
+        Detached one-dimensional (frequency, values) arrays. Values are
+        in V^2/Hz except for ``rpwr_raw`` (V^2). Nonpositive or nonfinite B
+        gives NaN in the one-sided modes. Historical modes retain NumPy
+        division behavior.
 
     Raises:
-        ValueError: If the mode is unknown, a required field is missing, or
-            input arrays do not have the same length.
+        ValueError: For unknown modes, missing fields or inconsistent lengths.
     """
-    if mode not in PSD_MODES:
-        choices = ", ".join(PSD_MODES)
-        raise ValueError(f"Unknown PSD mode {mode!r}. Use one of: {choices}")
+    if mode not in PSD_MODE_SPECS:
+        raise ValueError(f"Unknown PSD mode {mode!r}. Use one of: {', '.join(PSD_MODES)}")
 
     freq = np.asarray(frequency, dtype=float).ravel()
     bw = np.asarray(bandwidth, dtype=float).ravel()
@@ -853,41 +893,38 @@ def process_psd(
             f"frequency and bandwidth must have the same length; got {freq.size} and {bw.size}."
         )
 
-    if mode == "xy_stddev2_over_bandwidth":
-        if xstddev is None or ystddev is None:
-            raise ValueError(f"PSD mode {mode!r} requires xstddev and ystddev arrays.")
-        x_values = np.asarray(xstddev, dtype=float).ravel()
-        y_values = np.asarray(ystddev, dtype=float).ravel()
-        if x_values.size != freq.size or y_values.size != freq.size:
+    spec = PSD_MODE_SPECS[mode]
+    fields = dict(rpwr=rpwr, xstddev=xstddev, ystddev=ystddev, rstddev=rstddev)
+    inputs = []
+    for name in spec.fields:
+        if fields[name] is None:
+            raise ValueError(f"PSD mode {mode!r} requires {' and '.join(spec.fields)}.")
+        values = np.asarray(fields[name], dtype=float).ravel()
+        if values.size != freq.size:
             raise ValueError(
-                f"PSD mode {mode!r} requires xstddev and ystddev to have length {freq.size}."
+                f"PSD mode {mode!r} requires {name} to have length {freq.size}; got {values.size}."
             )
-    else:
-        field_name, field_values = {
-            "rpwr_over_bandwidth": ("rpwr", rpwr),
-            "rpwr_raw": ("rpwr", rpwr),
-            "rstddev2_over_bandwidth": ("rstddev", rstddev),
-        }[mode]
-        if field_values is None:
-            raise ValueError(f"PSD mode {mode!r} requires a {field_name} array.")
-        raw_values = np.asarray(field_values, dtype=float).ravel()
-        if raw_values.size != freq.size:
-            raise ValueError(
-                f"PSD mode {mode!r} requires {field_name} to have length {freq.size}; "
-                f"got {raw_values.size}."
-            )
+        inputs.append(values)
 
     with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
-        if mode == "rpwr_over_bandwidth":
-            values = raw_values / bw
-        elif mode == "rpwr_raw":
-            values = raw_values.copy()
-        elif mode == "xy_stddev2_over_bandwidth":
-            values = (x_values**2 + y_values**2) / bw
+        if spec.source == "xy_stddev":
+            power = inputs[0]**2 + inputs[1]**2
+        elif spec.source == "rstddev":
+            power = inputs[0]**2
         else:
-            values = raw_values**2 / bw
+            power = inputs[0]
 
-    return freq.copy(), np.asarray(values, dtype=float).copy()
+        if spec.bandwidth_factor is None:
+            result = power.copy()
+        elif spec.bandwidth_factor == 2:
+            result = np.divide(
+                power, 2 * bw, out=np.full_like(power, np.nan),
+                where=np.isfinite(bw) & (bw > 0),
+            )
+        else:
+            result = power / bw
+
+    return freq.copy(), result
 
 
 def compare_psd(
@@ -915,7 +952,12 @@ def compare_psd(
         np.maximum(np.abs(first), np.abs(second)),
         np.finfo(float).tiny,
     )
-    relative_error = np.abs(first - second) / denominator
+    # Invalid bandwidth can leave infinities in legacy traces. Only compute
+    # differences for finite pairs, avoiding spurious inf - inf warnings.
+    relative_error = np.zeros_like(first)
+    relative_error[both_finite] = (
+        np.abs(first[both_finite] - second[both_finite]) / denominator[both_finite]
+    )
     comparison: dict[str, dict[str, Union[float, int]]] = {}
     for name, mask in (
         ("all", both_finite),
@@ -932,22 +974,52 @@ def compare_psd(
     return comparison
 
 
+def _psd_axis_modes(ax, modes, *, allow_mixed=False):
+    """Only surviving PSD lines constrain the normalization of new traces."""
+    previous = set()
+    for line in getattr(ax, "lines", ()):
+        mode = getattr(line, "_pysuqu_psd_mode", None)
+        if mode in PSD_MODE_SPECS:
+            previous.add(mode)
+    combined = previous.union(mode for mode in modes if mode in PSD_MODE_SPECS)
+    factors = {PSD_MODE_SPECS[mode].bandwidth_factor for mode in combined}
+    if len(factors) > 1 and (previous or not allow_mixed):
+        raise ValueError("Cannot mix PSD normalizations. Select a common psd_key or use separate axes.")
+    return combined
+
+
+def _psd_axis_label(modes):
+    """Describe the normalization of the traces actually selected."""
+    factors = {PSD_MODE_SPECS[m].bandwidth_factor for m in modes if m in PSD_MODE_SPECS}
+    if factors == {None}:
+        return "Raw power (V$^2$)"
+    if None in factors:
+        return "PSD (V$^2$/Hz) and raw power (V$^2$)"
+    if factors == {2}:
+        return "One-sided PSD (V$^2$/Hz)"
+    if factors == {1}:
+        if set(modes) == {"rstddev2_over_bandwidth"}:
+            return "Radius variance / B (V$^2$/Hz)"
+        return "Historical PSD (/B, V$^2$/Hz)"
+    return "PSD (V$^2$/Hz)"
+
+
 def plot_psd(
     frequency: Union[float, np.ndarray],
     psd_by_mode: Mapping[str, Union[np.ndarray, None]],
     *,
     ax=None,
     title: Optional[str] = None,
-    ylabel: str = "PSD",
+    ylabel: Optional[str] = None,
     include_raw: bool = False,
+    include_legacy: bool = False,
 ):
-    """Plot one frequency trace for each available PSD mode.
+    """Plot available spectra and return ``(figure, ax)``.
 
-    Matplotlib is imported lazily so using the numerical noise-model helpers
-    does not require a plotting backend. The raw ``rpwr`` trace is excluded by
-    default because it is V^2 rather than V^2/Hz; pass ``include_raw=True`` to
-    show it as a diagnostic. The function returns ``(figure, ax)`` and leaves
-    display control to the caller.
+    When one-sided traces are present, hide historical /B and radius traces
+    unless ``include_legacy=True``. A historical-only mapping works unchanged.
+    Raw power (V^2) requires ``include_raw=True``. The default axis label
+    reflects the selected units. Reusing axes requires the same normalization.
     """
     import matplotlib.pyplot as plt
 
@@ -956,7 +1028,12 @@ def plot_psd(
         _, ax = plt.subplots()
     figure = ax.figure
 
+    one_sided = any(psd_by_mode.get(key) is not None for key in PSD_ONESIDED_PAIR)
+    traces = {}
     for mode, values in psd_by_mode.items():
+        spec = PSD_MODE_SPECS.get(mode)
+        if one_sided and not include_legacy and spec and spec.bandwidth_factor == 1:
+            continue
         if mode == "rpwr_raw" and not include_raw:
             continue
         if values is None:
@@ -970,17 +1047,33 @@ def plot_psd(
         if not np.any(mask):
             continue
         order = np.argsort(freq[mask])
-        label = PSD_MODE_LABELS.get(mode, mode)
-        ax.loglog(freq[mask][order], psd[mask][order], label=label, linewidth=1.5)
+        traces[mode] = freq[mask][order], psd[mask][order]
+
+    # Explicit comparisons may mix conventions in a single call on fresh axes.
+    plotted_modes = _psd_axis_modes(ax, traces, allow_mixed=include_raw or include_legacy)
+    for mode, (x, y) in traces.items():
+        line, = ax.loglog(x, y, label=PSD_MODE_LABELS.get(mode, mode), linewidth=1.5)
+        line._pysuqu_psd_mode = mode
 
     if title:
         ax.set_title(title)
     ax.set_xlabel("Frequency (Hz)")
-    ax.set_ylabel(ylabel)
+    ax.set_ylabel(_psd_axis_label(plotted_modes) if ylabel is None else ylabel)
     ax.grid(True, which="both", alpha=0.3)
     if ax.lines:
         ax.legend()
     return figure, ax
+
+
+def _group_psd_mode(item):
+    """Infer a convention for saved groups that predate mode metadata."""
+    if item.get("psd_mode"):
+        return item["psd_mode"]
+    available = item.get("psd_by_mode") or {}
+    for mode in (*PSD_ONESIDED_PAIR, *PSD_HISTORICAL_PAIR, "rstddev2_over_bandwidth", "rpwr_raw"):
+        if available.get(mode) is not None:
+            return mode
+    return next((mode for key, mode in PSD_LEGACY_KEYS.items() if item.get(key) is not None), None)
 
 
 def plot_psd_groups(
@@ -990,7 +1083,7 @@ def plot_psd_groups(
     *,
     ax=None,
     title: Optional[str] = "Group PSD",
-    ylabel: str = "PSD (V$^2$/Hz)",
+    ylabel: Optional[str] = None,
     group_labels: Optional[Sequence[str]] = None,
     colors: Optional[Sequence] = None,
     cmap="tab20",
@@ -1008,10 +1101,12 @@ def plot_psd_groups(
             ``psd_by_mode``), and may provide ``group_id``/``label`` metadata.
         group_ids: Optional group ids or sample paths to include. ``None`` plots
             every group in insertion order.
-        psd_key: Item key for the selected PSD, or a key in ``psd_by_mode``.
-        ax: Existing Matplotlib axes. A new axes is created when omitted.
+        psd_key: Item key or canonical mode in ``psd_by_mode``. Use an
+            explicit common mode if groups have different normalizations.
+        ax: Existing Matplotlib axes with compatible PSD normalization.
+            Clear the axes before switching conventions.
         title: Plot title. Set to ``None`` to omit it.
-        ylabel: PSD axis label.
+        ylabel: Override the automatic normalization and units label.
         group_labels: Optional labels in selected-group order.
         colors: Optional explicit color sequence, one color per plotted group.
         cmap: Colormap name or Matplotlib colormap used when ``colors`` is not
@@ -1058,7 +1153,7 @@ def plot_psd_groups(
         if psd_key in item:
             psd = item[psd_key]
         else:
-            psd = item.get("psd_by_mode", {}).get(psd_key)
+            psd = (item.get("psd_by_mode") or {}).get(psd_key)
         if psd is None:
             group_name = item.get("group_id", sample_path)
             raise ValueError(f"PSD key {psd_key!r} is unavailable for group {group_name}.")
@@ -1077,14 +1172,13 @@ def plot_psd_groups(
             group_label = group_labels[sid]
         else:
             group_label = item.get("label") or f"group={item.get('group_id', sample_path)}"
-        plot_items.append(
-            (
-                frequency[mask][order],
-                values[mask][order],
-                group_label,
-            )
-        )
+        if psd_key == "psd":
+            mode = _group_psd_mode(item)
+        else:
+            mode = PSD_LEGACY_KEYS.get(psd_key, psd_key)
+        plot_items.append((frequency[mask][order], values[mask][order], group_label, mode))
 
+    plotted_modes = _psd_axis_modes(ax, (mode for _, _, _, mode in plot_items))
     n_groups = len(plot_items)
     if colors is not None:
         line_colors = list(colors)
@@ -1116,16 +1210,12 @@ def plot_psd_groups(
     else:
         figure = ax.figure
 
-    for (frequency, values, group_label), line_color in zip(plot_items, line_colors):
-        ax.loglog(
-            frequency,
-            values,
-            label=group_label,
-            color=line_color,
-        )
+    for (frequency, values, group_label, mode), line_color in zip(plot_items, line_colors):
+        line, = ax.loglog(frequency, values, label=group_label, color=line_color)
+        line._pysuqu_psd_mode = mode
 
     ax.set_xlabel("Frequency (Hz)")
-    ax.set_ylabel(ylabel)
+    ax.set_ylabel(_psd_axis_label(plotted_modes) if ylabel is None else ylabel)
     if title:
         ax.set_title(title)
     ax.grid(True, which="both", alpha=0.3)
@@ -1157,9 +1247,14 @@ def plot_psd_groups(
 
 def compare_psd_groups(
     data,
-    modes=("xy_stddev2_over_bandwidth", "rpwr_over_bandwidth"),
+    modes=None,
 ):
-    """Compare multiple PSD representations in one panel per H5 group."""
+    """Compare like-normalized XY and total power in each group's panel.
+
+    Defaults follow ``psd_mode``, preferring one-sided data when metadata is
+    absent. Historical-only dictionaries remain supported. Pass mode names
+    explicitly to override the pair or request a diagnostic.
+    """
     import matplotlib.pyplot as plt
 
     if not data:
@@ -1174,25 +1269,31 @@ def compare_psd_groups(
         figsize=(9, max(4.0, 3.8 * len(data))),
     )
     for axis, (sample_path, item) in zip(axes[:, 0], data.items()):
-        available = item.get("psd_by_mode", {})
-        if not available:
-            available = {
-                "xy_stddev2_over_bandwidth": item.get("psd_xy"),
-                "rpwr_over_bandwidth": item.get("psd_rpwr"),
-            }
-        selected = {mode: available.get(mode) for mode in modes}
+        available = dict(item.get("psd_by_mode") or {})
+        for key, legacy_mode in PSD_LEGACY_KEYS.items():
+            if item.get(key) is not None:
+                available.setdefault(legacy_mode, item[key])
+        mode = _group_psd_mode(item)
+        if item.get("psd_mode") and item.get("psd") is not None:
+            available.setdefault(mode, item["psd"])
+        pair = PSD_ONESIDED_PAIR if mode in PSD_ONESIDED_PAIR else PSD_HISTORICAL_PAIR
+        chosen = pair if modes is None else modes
+        if modes is None and mode and not any(available.get(m) is not None for m in pair):
+            chosen = (mode,)
+        selected = {key: available.get(key) for key in chosen}
         check = item.get("crosscheck", {}).get("nonzero_frequency", {})
         title = f"group={item.get('group_id', sample_path)}"
         if item.get("label"):
             title += f" | label={item['label']}"
-        if check:
+        if check and set(selected) == set(pair) and all(v is not None for v in selected.values()):
             title += f" | p95 relative error={check['p95_relative_error']:.2%}"
         plot_psd(
             item["freq"],
             selected,
             ax=axis,
             title=title,
-            ylabel="PSD (V$^2$/Hz)",
+            include_legacy=modes is not None,
+            include_raw="rpwr_raw" in selected,
         )
     figure.tight_layout()
     return figure, axes
