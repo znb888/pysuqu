@@ -56,6 +56,12 @@ pip install -e .
   S-parameters, digital precorrection, and multi-line MIMO propagation
 - `demo/` for end-to-end notebook examples
 
+### What's New In 2.1.4
+
+[Version 2.1.4](https://github.com/znb888/pysuqu/blob/main/docs/releases/2.1.4.md)
+corrects the default one-sided lock-in PSD normalization to `1/(2B)`.
+Use `mode="xy_stddev2_over_bandwidth"` to reproduce the previous results.
+
 ### What's New In 2.1.3
 
 [Version 2.1.3](https://github.com/znb888/pysuqu/blob/main/docs/releases/2.1.3.md)
@@ -149,6 +155,12 @@ pip install -e .
 - `pysuqu.decoherence`：退相干与噪声分析工作流
 - 传输链仿真：AWG/量子比特参考面、Touchstone S 参数、数字预校正与多线 MIMO 传播
 - `demo/`：端到端 notebook 示例
+
+### 2.1.4 更新
+
+[2.1.4](https://github.com/znb888/pysuqu/blob/main/docs/releases/2.1.4.md)
+将锁相放大器单边 PSD 的默认归一化系数修正为 `1/(2B)`。
+如需复现旧版结果，请显式指定 `mode="xy_stddev2_over_bandwidth"`。
 
 ### 2.1.3 更新
 
